@@ -1,4 +1,4 @@
-// ── Shared modal utilities: delete, move, route-rename ────────────────────────
+// ── Shared modal utilities: delete, move ────────────────────────────────────
 
 import { apiPost } from '../core/api.js';
 
@@ -76,27 +76,4 @@ export function submitNewFolderMove() {
       if (e.status === 409) { _ok(); return; }  // folder already exists is fine
       errEl.textContent = e.detail || ('Failed: ' + e.message); errEl.style.display = 'block';
     });
-}
-
-// ── Route rename confirm modal ─────────────────────────────────────────────────
-
-var _routeRenameCb = null;
-
-export function openRouteRenameModal(n, onConfirm) {
-  _routeRenameCb = onConfirm;
-  var today = new Date();
-  var dd = today.getFullYear().toString()
-    + String(today.getMonth() + 1).padStart(2, '0')
-    + String(today.getDate()).padStart(2, '0');
-  document.getElementById('route-rename-msg').textContent =
-    'Rename ' + n + ' job' + (n !== 1 ? 's' : '') + ' with date prefix ' + dd + '?';
-  document.getElementById('route-rename-modal').classList.add('open');
-}
-export function closeRouteRenameModal() {
-  document.getElementById('route-rename-modal').classList.remove('open');
-}
-export function confirmRouteRenameAction() {
-  closeRouteRenameModal();
-  var fn = _routeRenameCb; _routeRenameCb = null;
-  if (fn) fn();
 }

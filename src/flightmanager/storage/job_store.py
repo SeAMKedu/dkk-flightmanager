@@ -340,25 +340,52 @@ def strip_route_prefix(name: str) -> str:
     return _ROUTE_PREFIX_RE.sub("", name)
 
 
-def route_rename_name(date_str: str, index: int, total: int, original_name: str) -> str:
-    """Build the flight-order name ``YYYYMMDD-NN-base`` for one job.
+def _sanitize_name_piece(s: str, label: str) -> str:
+    """Validate an export filename fragment (prefix/suffix): no path separators/NUL."""
+    if "/" in s or "\\" in s or "\x00" in s:
+        raise UnsafePathError(f"unsafe {label}: {s!r}")
+    return s
 
-    *index* is 1-based; the index is zero-padded to 3 digits when *total* >= 100,
-    else 2. Any existing route prefix on *original_name* is stripped first.
+
+def export_file_name(
+    name: str,
+    *,
+    date: str | None = None,
+    index: int | None = None,
+    pad: int = 2,
+    prefix: str = "",
+    suffix: str = "",
+) -> str:
+    """Compose an export-route filename base: ``[date-][NN-][prefix]name[suffix]``.
+
+    Used by ``POST /api/export-route`` to stamp flight-order filenames onto
+    *copies* without touching the job's own name/directory — the export
+    dialog's replacement for the old on-disk route-rename convention. *index*
+    is the job's global ``route_index`` (1-based); pass ``None`` for an
+    unrouted-but-selected job to omit the ``NN-`` part (digits sort before
+    letters, so it lands after the numbered files rather than getting an
+    invented number).
     """
-    base = strip_route_prefix(original_name)
-    digits = 3 if total >= 100 else 2
-    return f"{date_str}-{str(index).zfill(digits)}-{base}"
+    prefix = _sanitize_name_piece(prefix or "", "export prefix")
+    suffix = _sanitize_name_piece(suffix or "", "export suffix")
+    head = ""
+    if date:
+        head += f"{date}-"
+    if index is not None:
+        head += f"{str(index).zfill(pad)}-"
+    return f"{head}{prefix}{name}{suffix}"
 
 
 def apply_route_order(output_dir: Path, paths: list[str]) -> tuple[str | None, int]:
-    """Assign flight order ``0..n-1`` to *paths* and clear every other sibling.
+    """Assign flight order ``0..n-1`` to *paths* and clear every other non-skipped sibling.
 
     *paths* is the ordered flight sequence; each listed job gets its 1-based index
     (0-based ``sort_order``) and any sibling in the same folder that is **not**
-    listed has its ``sort_order`` cleared to ``None``. All paths must live in one
-    folder (sort_order is per-folder) — a mismatch raises :class:`ValueError`,
-    which callers map to their own error shape.
+    listed has its ``sort_order`` cleared to ``None`` — *unless* it's skipped, in
+    which case its ``sort_order`` is left untouched (skipping a job shouldn't
+    forget its place in line; un-skipping later reopens a slot near it rather than
+    landing unrouted). All paths must live in one folder (sort_order is per-folder)
+    — a mismatch raises :class:`ValueError`, which callers map to their own error shape.
 
     Returns ``(folder, ordered_count)``. An empty *paths* is a no-op → ``(None, 0)``.
     Shared by the HTTP ``reorder_jobs`` endpoint and the MCP ``reorder_route`` tool.
@@ -384,6 +411,8 @@ def apply_route_order(output_dir: Path, paths: list[str]) -> tuple[str | None, i
         if data is None:
             continue
         job_path = f"{folder0}/{job_dir.name}" if folder0 else job_dir.name
+        if job_path not in ordered and data.get("skipped"):
+            continue  # skipped and unlisted: keep its slot, don't clear it
         new_so = ordered.get(job_path)  # None when the job is not in the list
         if data.get("sort_order") != new_so:
             data["sort_order"] = new_so
@@ -629,6 +658,53 @@ def _build_job_card(job_dir: Path, folder: str | None, with_polygon: bool) -> di
     return card
 
 
+def attach_route_index(cards: list[dict]) -> None:
+    """Set a 1-based ``route_index`` on each card in place — the single ranking
+    used by every flight-order display (list badge, map tooltip, launch sites,
+    PDF, battery timeline).
+
+    Eligible cards (a takeoff point, not skipped, an explicit ``sort_order``)
+    are ranked by ``(sort_order, name)`` — the tie-break keeps the rank stable
+    when two jobs somehow share a slot. Every other card gets ``route_index:
+    None`` (unrouted, skipped, or no takeoff) so consumers can filter on it
+    directly instead of re-deriving eligibility from sort_order/skipped/takeoff.
+    """
+    for c in cards:
+        c["route_index"] = None
+    eligible = [
+        c
+        for c in cards
+        if c.get("takeoff_point_4326")
+        and not c.get("skipped")
+        and c.get("sort_order") is not None
+    ]
+    eligible.sort(
+        key=lambda c: (c["sort_order"], c.get("name") or c.get("job_name") or "")
+    )
+    for i, c in enumerate(eligible, start=1):
+        c["route_index"] = i
+
+
+def route_indices(output_dir: Path, paths: list[str]) -> dict[str, int | None]:
+    """Look up ``route_index`` for a set of job paths by scanning their folders.
+
+    Used by callers (PDF report generation) that build a card subset from an
+    arbitrary path list rather than a full :func:`scan_jobs` pass, but still need
+    the *global* rank within each job's folder — not a rank recomputed over just
+    the subset, which would renumber a partial selection and desync from the map/list.
+    """
+    wanted = set(paths)
+    folders_needed = {resolve_job_dir(output_dir, p)[0] for p in paths}
+    result: dict[str, int | None] = {}
+    for group in scan_jobs(output_dir):
+        if group["name"] not in folders_needed:
+            continue
+        for card in group["jobs"]:
+            if card["path"] in wanted:
+                result[card["path"]] = card.get("route_index")
+    return result
+
+
 def _tier_sort_key(j: dict) -> tuple:
     """Four-tier sort key for job lists.
 
@@ -743,6 +819,7 @@ def scan_jobs(output_dir: Path, with_polygon: bool = False) -> list[dict]:
                         )
             except PermissionError:
                 pass
+            attach_route_index(folder_jobs)
             folder_jobs.sort(key=_tier_sort_key)
             folder_groups.append({"name": entry.name, "jobs": folder_jobs})
         else:
@@ -750,6 +827,7 @@ def scan_jobs(output_dir: Path, with_polygon: bool = False) -> list[dict]:
                 read_job_card(entry, folder=None, with_polygon=with_polygon)
             )
 
+    attach_route_index(root_jobs)
     root_jobs.sort(key=_tier_sort_key)
 
     groups: list[dict] = []

@@ -9,9 +9,15 @@ import { _mvRefreshRouteData, getMvMode } from '../map/map-view.js';
 
 export async function _finishDrop(group, folderKey, targetPath, pos) {
   var readyJobs = (group.jobs || []).filter(function(j){ return j.takeoff_point_4326 && !j.skipped; });
-  var paths = readyJobs.map(function(j){ return j.path; });
-
   var dragPath = st.drag.path;
+
+  // Only already-routed jobs participate in reordering, except the dragged job
+  // itself: dragging an unrouted job into the route is the explicit gesture
+  // that routes it (at the drop position). Other unrouted jobs stay unrouted —
+  // otherwise any drag would silently assign every unrouted job an index from
+  // its arbitrary saved-at list position.
+  var routedJobs = readyJobs.filter(function(j){ return j.sort_order != null || j.path === dragPath; });
+  var paths = routedJobs.map(function(j){ return j.path; });
 
   if (targetPath) {
     var fromIdx = paths.indexOf(dragPath);

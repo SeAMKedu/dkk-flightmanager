@@ -1251,7 +1251,10 @@ def report_cmd(
     import flightmanager.web._server_state as _st
     from flightmanager.reporting import report
     from flightmanager.storage.job_store import scan_jobs
-    from flightmanager.web.routers.insights import _load_job_entry
+    from flightmanager.web.routers.insights import (
+        _attach_route_indices,
+        _load_job_entry,
+    )
 
     cfg = _load_cfg(config_path)
     _st.config = cfg
@@ -1270,6 +1273,7 @@ def report_cmd(
     if not entries:
         typer.echo("No matching jobs found.", err=True)
         raise typer.Exit(1)
+    _attach_route_indices(output_dir, entries)
 
     as_packet = packet or folder or len(entries) > 1
     typer.echo(

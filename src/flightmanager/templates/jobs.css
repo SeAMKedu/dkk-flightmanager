@@ -138,6 +138,10 @@
 #export-route-form label{font-size:11px;font-weight:500;color:#94a3b8;margin-bottom:1px}
 #export-route-form input{background:#0f172a;border:1px solid #334155;color:#f8fafc;font-size:12px}
 #export-route-form input:focus{border-color:#3b82f6}
+.export-route-chk-row{display:flex;align-items:center;gap:6px;flex-direction:row;font-size:11px;color:#cbd5e1;cursor:pointer;margin-top:2px}
+.export-route-chk-row input{width:auto}
+.export-route-row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#export-route-example{font-size:11px;color:#64748b;font-family:monospace;background:#0f172a;border:1px solid #334155;border-radius:4px;padding:5px 7px;margin-top:2px;overflow-wrap:anywhere}
 #export-route-submit{margin-top:4px;background:#16a34a;color:#fff;font-size:12px;font-weight:700}
 #folder-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
 #folder-modal.open{display:flex}
@@ -218,17 +222,15 @@
 .rcb-cancel{background:none;color:#64748b;border:1px solid #334155 !important}
 .rcb-cancel:hover{color:#94a3b8;background:#1e293b}
 
-/* ── delete / move / route-rename modals ─────────────────────────────────── */
-#delete-modal,#move-modal,#route-rename-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#delete-modal.open,#move-modal.open,#route-rename-modal.open{display:flex}
-#delete-card,#move-card,#route-rename-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:300px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
-#delete-body,#route-rename-body{padding:14px 16px}
-#delete-msg,#route-rename-msg{font-size:12px;color:#94a3b8;line-height:1.5;margin:0}
-#delete-footer,#move-footer,#route-rename-footer{padding:10px 14px;border-top:1px solid #334155;display:flex;gap:6px;justify-content:flex-end}
+/* ── delete / move modals ─────────────────────────────────────────────────── */
+#delete-modal,#move-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
+#delete-modal.open,#move-modal.open{display:flex}
+#delete-card,#move-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:300px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
+#delete-body{padding:14px 16px}
+#delete-msg{font-size:12px;color:#94a3b8;line-height:1.5;margin:0}
+#delete-footer,#move-footer{padding:10px 14px;border-top:1px solid #334155;display:flex;gap:6px;justify-content:flex-end}
 #delete-confirm-btn{background:#dc2626;color:#fff;border:none;border-radius:4px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer}
 #delete-confirm-btn:hover{background:#b91c1c}
-#route-rename-confirm-btn{background:#3b82f6;color:#fff;border:none;border-radius:4px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer}
-#route-rename-confirm-btn:hover{background:#2563eb}
 .cancel-btn{background:none;border:1px solid #334155;border-radius:4px;padding:6px 14px;font-size:12px;font-weight:600;color:#94a3b8;cursor:pointer}
 .cancel-btn:hover{background:#334155;color:#f8fafc}
 #move-folders{max-height:220px;overflow-y:auto;border-top:1px solid #334155}

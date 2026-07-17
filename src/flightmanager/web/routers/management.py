@@ -1,5 +1,5 @@
 """Job + folder CRUD routes: list, geojson, get, rename, clone, split, move,
-delete, reveal, reorder, route_rename, merge, polygon_op, and folder
+delete, reveal, reorder, export-route, merge, polygon_op, and folder
 create/rename/delete.
 
 Read-only analytics/reporting views over the job set (PDF reports, forecast,
@@ -26,6 +26,7 @@ from flightmanager.storage.job_store import (
     apply_route_order,
     card_polygon,
     check_cache_staleness,
+    export_file_name,
     JobRenameError,
     is_folder_dir,
     load_params,
@@ -35,7 +36,6 @@ from flightmanager.storage.job_store import (
     rename_job_dir,
     resolve_folder_dir,
     resolve_job_dir,
-    route_rename_name,
     safe_path_segment,
     save_params,
     scan_jobs,
@@ -159,6 +159,7 @@ async def jobs_geojson(folder: str | None = None):
                         "drone": card.get("drone"),
                         "status": card.get("status", "ok"),
                         "sort_order": card.get("sort_order"),
+                        "route_index": card.get("route_index"),
                         "takeoff_point_4326": card.get("takeoff_point_4326"),
                         "skipped": card.get("skipped", False),
                     },
@@ -187,89 +188,6 @@ async def reorder_jobs(body: dict):
     except ValueError as e:
         raise HTTPException(400, detail=str(e))
     return {"ok": True}
-
-
-@router.post("/api/jobs/route_rename")
-async def route_rename(body: dict):  # noqa: C901
-    """Rename an ordered list of route jobs to ``YYYYMMDD-NN-base`` flight names.
-
-    Body: ``{paths: ["folder/a", "folder/b", ...], date?: "YYYYMMDD"}``.
-    Paths are taken in the supplied (flight) order; index ``NN`` is 1-based.
-    Any existing route prefix on a name is stripped first, so re-running is
-    idempotent. All paths must belong to the same folder.
-
-    Renaming runs in two phases (every job to a unique temp name, then to its
-    final name) so order swaps that reuse a sibling's current name cannot
-    collide mid-way — the failure mode of the old client-side per-job loop.
-    """
-    paths: list[str] = body.get("paths") or []
-    if not paths:
-        return {"ok": True, "renamed": []}
-
-    date_str: str = (body.get("date") or "").strip() or datetime.now(
-        timezone.utc
-    ).strftime("%Y%m%d")
-    if not (len(date_str) == 8 and date_str.isdigit()):
-        raise HTTPException(400, detail="date must be 'YYYYMMDD'")
-
-    output_dir = Path(_st.config.output.output_dir).resolve()
-
-    folder0, _, _ = resolve_job_dir(output_dir, paths[0])
-    total = len(paths)
-    plan: list[tuple[Path, str, str]] = []  # (job_dir, old_name, new_name)
-    seen: set[str] = set()
-    for i, p in enumerate(paths, start=1):
-        folder, name, job_dir = resolve_job_dir(output_dir, p)
-        if folder != folder0:
-            raise HTTPException(400, detail="All paths must be in the same folder")
-        if not job_dir.is_dir():
-            raise HTTPException(404, detail=f"Job '{p}' not found")
-        if p in seen:
-            raise HTTPException(400, detail=f"Duplicate path: {p}")
-        seen.add(p)
-        new_name = route_rename_name(date_str, i, total, name)
-        plan.append((job_dir, name, new_name))
-
-    # Reject a target that already exists as a sibling not part of this batch.
-    batch_dirs = {job_dir for job_dir, _, _ in plan}
-    for job_dir, _old, new_name in plan:
-        target = job_dir.parent / new_name
-        if target.exists() and target not in batch_dirs:
-            raise HTTPException(
-                409, detail=f"Target name '{new_name}' already exists in this folder"
-            )
-
-    # Phase 1 — move every changing job to a unique temp name.
-    staged: dict[int, tuple[Path, str, str]] = {}  # idx -> (tmp_dir, tmp_name, final)
-    for idx, (job_dir, old_name, new_name) in enumerate(plan):
-        if new_name == old_name:
-            continue
-        tmp_name = f"__rr_tmp_{idx}__"
-        _rename_job(job_dir, old_name, tmp_name, folder0)
-        staged[idx] = (job_dir.parent / tmp_name, tmp_name, new_name)
-
-    # Phase 2 — move each temp name to its final flight name; build a result
-    # aligned 1:1 with the input paths so callers can remap reliably.
-    renamed: list[dict] = []
-    for idx, (orig_path, (job_dir, old_name, new_name)) in enumerate(zip(paths, plan)):
-        if idx in staged:
-            tmp_dir, tmp_name, final_name = staged[idx]
-            info = _rename_job(tmp_dir, tmp_name, final_name, folder0)
-            info["old_path"] = orig_path
-            info["changed"] = True
-            renamed.append(info)
-        else:
-            renamed.append(
-                {
-                    "old_path": orig_path,
-                    "path": orig_path,
-                    "name": old_name,
-                    "folder": folder0,
-                    "changed": False,
-                }
-            )
-
-    return {"ok": True, "date": date_str, "renamed": renamed}
 
 
 @router.get("/api/jobs/{path:path}")
@@ -310,8 +228,32 @@ def _rename_job(
         raise HTTPException(exc.status, detail=str(exc)) from exc
 
 
+def _reopen_slot_if_colliding(job_dir: Path, data: dict) -> None:
+    """Un-skipping a job can collide with a sibling holding the same sort_order —
+    skipping leaves ``sort_order`` untouched (see ``apply_route_order``), so a
+    reorder while the job was skipped may have handed its old slot to someone
+    else. If that happened, keep the sibling's slot and re-open the one right
+    after it for *data* (shifting later siblings), via the same primitive
+    clone/split/merge use."""
+    so = data.get("sort_order")
+    if so is None:
+        return
+    parent = job_dir.parent
+    for sib_dir in parent.iterdir():
+        if not sib_dir.is_dir() or sib_dir == job_dir or sib_dir.name.startswith("."):
+            continue
+        if not (sib_dir / "job_params.json").exists():
+            continue
+        sib = load_params(sib_dir)
+        if sib is not None and sib.get("sort_order") == so:
+            data["sort_order"] = _open_sort_order_slot(
+                parent, so, exclude={job_dir.name}
+            )
+            return
+
+
 @router.patch("/api/jobs/{path:path}")
-async def update_job(path: str, body: dict):
+async def update_job(path: str, body: dict):  # noqa: C901
     output_dir = Path(_st.config.output.output_dir).resolve()
     folder, name, job_dir = resolve_job_dir(output_dir, path)
     if not job_dir.is_dir():
@@ -330,7 +272,10 @@ async def update_job(path: str, body: dict):
                     so = body["sort_order"]
                     data["sort_order"] = int(so) if so is not None else None
                 if "skipped" in body:
+                    was_skipped = data.get("skipped", False)
                     data["skipped"] = bool(body["skipped"])
+                    if was_skipped and not data["skipped"]:
+                        _reopen_slot_if_colliding(job_dir, data)
                 save_params(job_dir, data)
             except Exception as exc:
                 raise HTTPException(500, detail=f"Could not update job: {exc}")
@@ -896,26 +841,43 @@ async def rename_folder(folder_name: str, body: dict):
     return {"name": new_name, "previous_name": folder_name}
 
 
-def _copy_route_job(job_dir: Path, job_name: str, dest_path: Path) -> int:
-    """Copy KMZ files and homes.kml from one job to dest_path. Returns file count."""
+def _copy_route_job(job_dir: Path, composed_name: str, dest_path: Path) -> int:
+    """Copy KMZ files and homes.kml from one job to dest_path under *composed_name*.
+
+    A split job may have several ``<job_name>[-N].kmz`` pieces; the piece suffix
+    (e.g. ``-2``) is preserved after the composed name so pieces don't collide.
+    Returns the file count.
+    """
     count = 0
+    orig_name = job_dir.name
     for kmz_file in sorted(job_dir.glob("*.kmz")):
-        shutil.copy2(kmz_file, dest_path / kmz_file.name)
+        rest = (
+            kmz_file.name[len(orig_name) :]
+            if kmz_file.name.startswith(orig_name)
+            else kmz_file.suffix
+        )
+        shutil.copy2(kmz_file, dest_path / f"{composed_name}{rest}")
         count += 1
     homes_kml = job_dir / "homes.kml"
     if homes_kml.exists():
-        shutil.copy2(homes_kml, dest_path / f"{job_name}_homes.kml")
+        shutil.copy2(homes_kml, dest_path / f"{composed_name}_homes.kml")
         count += 1
     return count
 
 
 @router.post("/api/export-route")
-async def export_route(body: dict):
-    """Copy .kmz and homes.kml for the selected route jobs to a local directory.
+async def export_route(body: dict):  # noqa: C901
+    """Copy .kmz and homes.kml for the selected route jobs to a local directory,
+    with flight-order filename prefixing.
 
-    ``paths`` is the list of selected job paths; only route jobs among them
-    (those with a takeoff_point_4326 and skipped != true) are copied.
-    homes.kml is renamed ``<job_name>_homes.kml`` to avoid collisions.
+    ``paths`` is the list of selected job paths. Only route jobs among them (a
+    takeoff_point_4326 and skipped != true) are copied; the rest are counted in
+    ``excluded``. Body: ``dest_dir``, ``paths``, ``prefix_date`` ('YYYYMMDD' or
+    null for no date part), ``number_by_route`` (bool, default true),
+    ``prefix``/``suffix`` (str, default ""). The ``NN`` filename number is each
+    job's *global* ``route_index`` within its folder — not a renumbering of just
+    the selection — so filenames always agree with the map/list/PDF even when
+    the selection has gaps (e.g. jobs 3, 7, 12 export as 03/07/12).
     """
     if not _st.config.output.allow_local_fs:
         raise HTTPException(403, detail="Local filesystem actions are disabled")
@@ -937,15 +899,54 @@ async def export_route(body: dict):
 
     output_dir = Path(_st.config.output.output_dir).resolve()
 
-    copied = 0
-    for path in paths:
-        _, _, job_dir = resolve_job_dir(output_dir, path)
-        card = read_job_card(job_dir, folder=None)
-        if not card.get("takeoff_point_4326") or card.get("skipped", False):
-            continue
-        copied += _copy_route_job(job_dir, card["name"], dest_path)
+    prefix_date: str | None = (body.get("prefix_date") or "").strip() or None
+    number_by_route = body.get("number_by_route", True)
+    prefix = body.get("prefix") or ""
+    suffix = body.get("suffix") or ""
 
-    return {"ok": True, "copied": copied, "dest_dir": str(dest_path)}
+    wanted = set(paths)
+    folders_needed = {resolve_job_dir(output_dir, p)[0] for p in paths}
+    cards_by_path: dict[str, dict] = {}
+    max_route_index = 0
+    for group in scan_jobs(output_dir):
+        if group["name"] not in folders_needed:
+            continue
+        for card in group["jobs"]:
+            if card.get("route_index") is not None:
+                max_route_index = max(max_route_index, card["route_index"])
+            if card["path"] in wanted:
+                cards_by_path[card["path"]] = card
+    pad = 3 if max_route_index >= 100 else 2
+
+    copied = 0
+    excluded_skipped = 0
+    excluded_no_takeoff = 0
+    for path in paths:
+        card = cards_by_path.get(path)
+        if card is None or not card.get("takeoff_point_4326"):
+            excluded_no_takeoff += 1
+            continue
+        if card.get("skipped", False):
+            excluded_skipped += 1
+            continue
+        index = card.get("route_index") if number_by_route else None
+        composed = export_file_name(
+            card["name"],
+            date=prefix_date,
+            index=index,
+            pad=pad,
+            prefix=prefix,
+            suffix=suffix,
+        )
+        _, _, job_dir = resolve_job_dir(output_dir, path)
+        copied += _copy_route_job(job_dir, composed, dest_path)
+
+    return {
+        "ok": True,
+        "copied": copied,
+        "dest_dir": str(dest_path),
+        "excluded": {"skipped": excluded_skipped, "no_takeoff": excluded_no_takeoff},
+    }
 
 
 @router.delete("/api/folders/{folder_name}")

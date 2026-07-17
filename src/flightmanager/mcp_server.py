@@ -31,8 +31,9 @@ mcp = FastMCP(
         "create_batch to create skeleton jobs from parcel/property IDs, "
         "and run_export to run the full pipeline (KMZ + DSM). "
         "To organize a flight route: reorder_route sets the flight sequence, "
-        "route_rename stamps YYYYMMDD-NN- flight-order names, rename_folder names "
-        "the route, and launch_sites reports the resulting drone parking spots. "
+        "rename_folder names the route, and launch_sites reports the resulting "
+        "drone parking spots. Flight-order filename prefixes are applied at "
+        "export time by the export-route dialog, not via job renaming. "
         "Parcel IDs (peruslohkotunnus) are 10-digit numbers. "
         "Property IDs (kiinteistötunnus) look like '214-407-3-22'."
     ),
@@ -495,92 +496,6 @@ def reorder_route(paths: list[str]) -> str:
         return json.dumps({"error": f"{e}."})
 
     return json.dumps({"ok": True, "folder": folder0, "ordered": ordered})
-
-
-@mcp.tool()
-def route_rename(paths: list[str], date: str | None = None) -> str:  # noqa: C901
-    """Rename an ordered list of route jobs to YYYYMMDD-NN-base flight names.
-
-    Paths are taken in flight order; NN is the 1-based index (3 digits if >=100
-    jobs). Any existing route prefix is stripped first, so re-running is
-    idempotent. All paths must be in the same folder. Renaming is two-phase
-    (temp names first) so order swaps cannot collide mid-way.
-
-    Args:
-        paths: Ordered list of job paths in flight order.
-        date: 'YYYYMMDD' override; defaults to today (UTC).
-
-    Returns the per-path rename result.
-    """
-    from flightmanager.storage.job_store import (
-        JobRenameError,
-        rename_job_dir,
-        resolve_job_dir,
-        route_rename_name,
-    )
-
-    if not paths:
-        return json.dumps({"ok": True, "renamed": []})
-
-    date_str = (date or "").strip() or datetime.now(timezone.utc).strftime("%Y%m%d")
-    if not (len(date_str) == 8 and date_str.isdigit()):
-        return json.dumps({"error": "date must be 'YYYYMMDD'."})
-
-    output_dir = _output_dir()
-    folder0, _, _ = resolve_job_dir(output_dir, paths[0])
-    total = len(paths)
-    plan: list[tuple[Path, str, str]] = []
-    seen: set[str] = set()
-    for i, p in enumerate(paths, start=1):
-        folder, name, job_dir = resolve_job_dir(output_dir, p)
-        if folder != folder0:
-            return json.dumps({"error": "All paths must be in the same folder."})
-        if not job_dir.is_dir():
-            return json.dumps({"error": f"Job not found: {p}"})
-        if p in seen:
-            return json.dumps({"error": f"Duplicate path: {p}"})
-        seen.add(p)
-        plan.append((job_dir, name, route_rename_name(date_str, i, total, name)))
-
-    batch_dirs = {jd for jd, _, _ in plan}
-    for job_dir, _old, new_name in plan:
-        target = job_dir.parent / new_name
-        if target.exists() and target not in batch_dirs:
-            return json.dumps(
-                {"error": f"Target name '{new_name}' already exists in this folder."}
-            )
-
-    try:
-        staged: dict[int, tuple[Path, str, str]] = {}
-        for idx, (job_dir, old_name, new_name) in enumerate(plan):
-            if new_name == old_name:
-                continue
-            tmp_name = f"__rr_tmp_{idx}__"
-            rename_job_dir(job_dir, old_name, tmp_name, folder0)
-            staged[idx] = (job_dir.parent / tmp_name, tmp_name, new_name)
-
-        renamed: list[dict] = []
-        for idx, (orig_path, (job_dir, old_name, new_name)) in enumerate(
-            zip(paths, plan)
-        ):
-            if idx in staged:
-                tmp_dir, tmp_name, final_name = staged[idx]
-                info = rename_job_dir(tmp_dir, tmp_name, final_name, folder0)
-                info["old_path"] = orig_path
-                info["changed"] = True
-                renamed.append(info)
-            else:
-                renamed.append(
-                    {"old_path": orig_path, "path": orig_path, "changed": False}
-                )
-    except JobRenameError as e:
-        return json.dumps({"error": str(e)})
-
-    return json.dumps(
-        {"ok": True, "date": date_str, "renamed": renamed},
-        ensure_ascii=False,
-        indent=2,
-    )
 
 
 @mcp.tool()
@@ -1233,7 +1148,10 @@ def generate_report(
     Returns the written file path and size.
     """
     from flightmanager.reporting import report
-    from flightmanager.web.routers.insights import _load_job_entry
+    from flightmanager.web.routers.insights import (
+        _attach_route_indices,
+        _load_job_entry,
+    )
 
     if not paths:
         return json.dumps({"error": "paths list is empty."})
@@ -1243,6 +1161,7 @@ def generate_report(
     entries = [e for p in paths if (e := _load_job_entry(output_dir, p))]
     if not entries:
         return json.dumps({"error": "No matching jobs found."})
+    _attach_route_indices(output_dir, entries)
 
     try:
         if len(entries) > 1:

@@ -207,14 +207,10 @@ export function buildJobCard(j, group, folderKey) {
   var meta = [dateStr, j.area_ha != null ? j.area_ha.toFixed(1)+' ha' : '', j.drone||''].filter(Boolean).join(' · ');
 
   var priorityBadge = '';
-  if (isReady) {
-    var readyJobs = group ? (group.jobs || []).filter(function(x){ return x.takeoff_point_4326; }) : [];
-    var idx = readyJobs.indexOf(j);
-    if (j.sort_order != null) {
-      priorityBadge = '<span class="jbadge priority">' + (idx + 1) + '</span>';
-    } else {
-      priorityBadge = '<span class="jbadge priority" style="opacity:.45">' + (idx + 1) + '</span>';
-    }
+  if (isReady && !j.skipped) {
+    priorityBadge = j.route_index != null
+      ? '<span class="jbadge priority">' + j.route_index + '</span>'
+      : '<span class="jbadge priority" style="opacity:.45">&middot;</span>';
   }
 
   var badge = j.status === 'failed' ? '<span class="jbadge fail">!</span>'

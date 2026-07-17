@@ -262,8 +262,7 @@ function _render() {
 
   var markers = _sites.map(function (s) {
     var ll = [s.dot_4326[1], s.dot_4326[0]];
-    var label = s.first_route_index != null ? s.first_route_index : s.index;
-    var m = L.marker(ll, { icon: _circleIcon(label, s.member_count > 1) }).addTo(_group);
+    var m = L.marker(ll, { icon: _circleIcon(s.first_route_index, s.member_count > 1) }).addTo(_group);
     m.on('mouseover', function () { _showSite(s, [s.dot_4326[1], s.dot_4326[0]]); });
     m.on('mouseout', function () { _clearSite(); });
     m.on('click', function (e) {
@@ -310,8 +309,7 @@ export function launchSitePoints(selectedPaths) {
   _sites.forEach(function (s) {                          // _sites is already in flight order
     var hit = (s.job_paths || []).some(function (p) { return sel.has(p); });
     if (hit && s.dot_4326) {
-      var label = s.first_route_index != null ? s.first_route_index : (out.length + 1);
-      out.push({ name: 'Launch ' + label, lon: s.dot_4326[0], lat: s.dot_4326[1] });
+      out.push({ name: 'Launch ' + s.first_route_index, lon: s.dot_4326[0], lat: s.dot_4326[1] });
     }
   });
   return out.length ? out : null;

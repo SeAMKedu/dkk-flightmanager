@@ -288,10 +288,10 @@ function _stNormal(active) {
 function _stBatteryCount(active) {
   var routable = active.filter(function(f) {
     var p = f.properties;
-    return p.sort_order != null && !p.skipped && p.flight_time_min != null && p.flight_time_min > 0;
+    return p.route_index != null && p.flight_time_min != null && p.flight_time_min > 0;
   });
   if (!routable.length) return null;
-  routable.sort(function(a, b) { return a.properties.sort_order - b.properties.sort_order; });
+  routable.sort(function(a, b) { return a.properties.route_index - b.properties.route_index; });
   var batCapMin = batteryCapMinFor(routable);
   return computeBatteryGroups(routable, batCapMin).length;
 }

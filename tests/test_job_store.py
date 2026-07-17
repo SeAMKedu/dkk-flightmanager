@@ -10,6 +10,7 @@ import pytest
 
 from flightmanager.storage.job_store import (
     UnsafePathError,
+    attach_route_index,
     best_polygon,
     check_cache_staleness,
     is_folder_dir,
@@ -19,6 +20,7 @@ from flightmanager.storage.job_store import (
     read_job_card,
     resolve_folder_dir,
     resolve_job_dir,
+    route_indices,
     safe_path_segment,
     scan_jobs,
 )
@@ -738,3 +740,109 @@ class TestApplyRouteOrder:
         b = self._make(tmp_path, "f2", "b", 0)
         with pytest.raises(ValueError, match="same folder"):
             apply_route_order(tmp_path, [a, b])
+
+    def test_skipped_unlisted_sibling_keeps_sort_order(self, tmp_path):
+        """A skipped sibling not in the reorder list keeps its slot instead of
+        being cleared — it should reclaim a sane position when un-skipped later."""
+        from flightmanager.storage.job_store import (
+            apply_route_order,
+            load_params,
+            save_params,
+        )
+
+        a = self._make(tmp_path, "trip", "a", 0)
+        self._make(tmp_path, "trip", "b", 1)
+        c_dir = tmp_path / "trip" / "c"
+        c_dir.mkdir(parents=True)
+        save_params(c_dir, {"job_name": "c", "sort_order": 2, "skipped": True})
+
+        apply_route_order(tmp_path, [a])  # "b" and "c" both unlisted
+
+        assert load_params(tmp_path / "trip" / "b").get("sort_order") is None
+        assert load_params(tmp_path / "trip" / "c").get("sort_order") == 2
+
+
+# ---------------------------------------------------------------------------
+# attach_route_index
+# ---------------------------------------------------------------------------
+
+
+class TestAttachRouteIndex:
+    def _card(self, name, sort_order=None, takeoff=True, skipped=False):
+        return {
+            "name": name,
+            "sort_order": sort_order,
+            "skipped": skipped,
+            "takeoff_point_4326": [25.0, 62.0] if takeoff else None,
+        }
+
+    def test_ranks_by_sort_order(self):
+        cards = [self._card("b", 1), self._card("a", 0), self._card("c", 2)]
+        attach_route_index(cards)
+        by_name = {c["name"]: c["route_index"] for c in cards}
+        assert by_name == {"a": 1, "b": 2, "c": 3}
+
+    def test_skipped_gets_no_index(self):
+        cards = [self._card("a", 0), self._card("b", 1, skipped=True)]
+        attach_route_index(cards)
+        assert cards[0]["route_index"] == 1
+        assert cards[1]["route_index"] is None
+
+    def test_unrouted_gets_no_index(self):
+        cards = [self._card("a", 0), self._card("b", None)]
+        attach_route_index(cards)
+        assert cards[0]["route_index"] == 1
+        assert cards[1]["route_index"] is None
+
+    def test_no_takeoff_gets_no_index(self):
+        cards = [self._card("a", 0), self._card("b", 1, takeoff=False)]
+        attach_route_index(cards)
+        assert cards[0]["route_index"] == 1
+        assert cards[1]["route_index"] is None
+
+    def test_gaps_are_compacted_not_preserved(self):
+        """Deleting a mid-route job leaves a gap in sort_order; route_index ranks
+        without it (the bug the whole plan is fixing)."""
+        cards = [self._card("a", 0), self._card("c", 10)]
+        attach_route_index(cards)
+        assert [c["route_index"] for c in cards] == [1, 2]
+
+    def test_tie_break_by_name(self):
+        cards = [self._card("b", 0), self._card("a", 0)]
+        attach_route_index(cards)
+        by_name = {c["name"]: c["route_index"] for c in cards}
+        assert by_name == {"a": 1, "b": 2}
+
+
+# ---------------------------------------------------------------------------
+# route_indices
+# ---------------------------------------------------------------------------
+
+
+class TestRouteIndices:
+    def test_looks_up_across_folders(self, tmp_path):
+        from flightmanager.storage.job_store import save_params
+
+        for i, name in enumerate(["a", "b"]):
+            d = tmp_path / "trip" / name
+            d.mkdir(parents=True)
+            save_params(
+                d,
+                {
+                    "job_name": name,
+                    "sort_order": i,
+                    "takeoff_point_4326": [25.0, 62.0],
+                },
+            )
+        root = tmp_path / "solo"
+        root.mkdir()
+        save_params(
+            root, {"job_name": "solo", "sort_order": 0, "takeoff_point_4326": [1, 1]}
+        )
+
+        result = route_indices(tmp_path, ["trip/a", "trip/b", "solo"])
+        assert result == {"trip/a": 1, "trip/b": 2, "solo": 1}
+
+    def test_missing_path_absent(self, tmp_path):
+        result = route_indices(tmp_path, ["ghost"])
+        assert result == {}

@@ -28,6 +28,7 @@ from flightmanager.storage.job_store import (
     refresh_status,
     resolve_folder_dir,
     resolve_job_dir,
+    route_indices,
     scan_jobs,
 )
 
@@ -97,6 +98,21 @@ def _load_job_entry(output_dir: Path, path: str) -> dict | None:
     return {"params": params, "manifest": manifest}
 
 
+def _attach_route_indices(output_dir: Path, entries: list[dict]) -> None:
+    """Stamp each entry's ``params`` with its global ``route_index`` (in place).
+
+    One :func:`scan_jobs` pass covers every entry's folder, so a partial
+    selection (e.g. a report over just a few paths) still gets the *global*
+    rank within its folder — not a rank recomputed over the subset, which would
+    desync the PDF's numbering from the map/list. report.py reads
+    ``params["route_index"]`` rather than deriving it itself.
+    """
+    paths = [e["params"]["path"] for e in entries]
+    idx = route_indices(output_dir, paths)
+    for e in entries:
+        e["params"]["route_index"] = idx.get(e["params"]["path"])
+
+
 @router.get("/api/jobs/{path:path}/report.pdf")
 async def job_report(path: str, basemap: str = "mml"):
     """One-page PDF flight card for a job. Registered before ``/api/jobs/{path:path}``."""
@@ -108,6 +124,7 @@ async def job_report(path: str, basemap: str = "mml"):
     entry = _load_job_entry(output_dir, path)
     if entry is None:
         raise HTTPException(404, detail=f"Job '{path}' not found")
+    _attach_route_indices(output_dir, [entry])
     pdf = await asyncio.to_thread(
         report.render_job_report,
         _st.config,
@@ -150,6 +167,7 @@ async def report_start(body: dict):
     entries = [e for p in paths if (e := _load_job_entry(output_dir, p))]
     if not entries:
         raise HTTPException(404, detail="No jobs found for the given paths")
+    _attach_route_indices(output_dir, entries)
 
     basemap = body.get("basemap", "mml")
     folder = body.get("folder")

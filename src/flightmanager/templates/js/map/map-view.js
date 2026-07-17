@@ -166,19 +166,6 @@ export async function _mvRefreshRouteData() {
   } catch(e) { console.error('[mv-refresh-route]', e); }
 }
 
-// Re-fetch features and rebuild the per-job layers for the current folder,
-// keeping the current view (no re-fit). Call after an in-place mutation that
-// changes job *paths* (route rename, reorder): otherwise st.mv.layers keeps the
-// old paths and selection silently no-ops (_mvToggleSel can't find the layer)
-// until a full page refresh. The selection set is preserved as-is — callers that
-// renamed paths set the new ones first (mvReplaceSelection); _mvApplyFilter
-// re-applies the highlight on rebuild and prunes any paths that no longer exist.
-export async function mvReload() {
-  if (!st._mvMode) return;
-  await _mvLoad(st.mv.currentFolder, true);   // skipFit → preserve the current view
-  _mvUpdateSelBar();
-}
-
 function _mvApplyFilter(folderFilter, skipFit) {
   _mvClearLayers();
   var bounds = [];
@@ -378,8 +365,8 @@ function _mvOpenHoverPopup(layer, p) {
   if (p.over_one_battery)       flightParts.push(_stat(_ic('ic-battery-warn', '#fb923c') + ' <span style="color:#fb923c">2+ bat</span>'));
   var flightInfo = flightParts.join('<span style="color:#475569"> · </span>');
   var photoInfo = p.photo_count != null ? _stat(_ic('ic-camera') + ' ' + p.photo_count + ' photos') : '';
-  var routeIndex = (p.sort_order != null && !p.skipped)
-    ? '<span style="display:inline-flex;align-items:center;justify-content:center;background:#f59e0b;color:#000;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;border:1.5px solid rgba(255,255,255,0.25);box-shadow:0 1px 2px rgba(0,0,0,.5);vertical-align:middle;line-height:1;flex-shrink:0">' + (p.sort_order + 1) + '</span>'
+  var routeIndex = (p.route_index != null)
+    ? '<span style="display:inline-flex;align-items:center;justify-content:center;background:#f59e0b;color:#000;font-size:9px;font-weight:700;width:16px;height:16px;border-radius:50%;border:1.5px solid rgba(255,255,255,0.25);box-shadow:0 1px 2px rgba(0,0,0,.5);vertical-align:middle;line-height:1;flex-shrink:0">' + p.route_index + '</span>'
     : '';
   var skipLabel = p.skipped ? '⊘ Unskip' : '⊘ Skip';
   // RTK line: stations within range of the takeoff (or polygon centre), or the
@@ -524,15 +511,6 @@ export function mvFitPaths(paths, maxZoom) {
     } catch {}
   });
   if (combined) map.fitBounds(combined, {padding: [60, 60], maxZoom: maxZoom != null ? maxZoom : 17});
-}
-
-// Replace the map-view selection set wholesale, without touching layer styling.
-// Used by route rename (which changes job paths): callers set the new paths here
-// then reload the map; _mvApplyFilter re-applies the selection visuals on rebuild.
-export function mvReplaceSelection(paths) {
-  st.mv.selected.clear();
-  (paths || []).forEach(function(p) { st.mv.selected.add(p); });
-  _mvUpdateSelBar();
 }
 
 export function mvClearSel() {

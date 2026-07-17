@@ -1,18 +1,16 @@
-// ── Bulk move / KML export / Google Maps / route rename / export route / bulk delete ──
+// ── Bulk move / KML export / Google Maps / export route / bulk delete ──────────
 
 import { st } from '../core/state.js';
 import { jobApiUrl } from '../core/utils.js';
 import { apiGet, apiPost, apiDelete } from '../core/api.js';
 import { showError } from '../editor/form-controls.js';
 import { loadJobsList, _jobsCache } from './jobs-panel.js';
-import { _selectedJobs, _selectedMeta, clearSelection, openMergeModal,
-         toggleJobSelection } from './multi-select.js';
+import { _selectedJobs, _selectedMeta, clearSelection, openMergeModal } from './multi-select.js';
 import { closeCardMenu } from './card-menu.js';
-import { openDeleteModal, openMoveModal, openRouteRenameModal } from '../panels/modal-utils.js';
+import { openDeleteModal, openMoveModal } from '../panels/modal-utils.js';
 import { clearActiveJob } from './job-ops.js';
 // Circular — only called at runtime:
-import { getMvMode, mvReplaceSelection,
-         mvMerge, mvBulkMove, mvBulkDelete, mvClearSel, mvReload } from '../map/map-view.js';
+import { getMvMode, mvMerge, mvBulkMove, mvBulkDelete, mvClearSel } from '../map/map-view.js';
 import { setForecastBarPdf } from '../forecast/forecast-bar.js';
 import { launchSiteNavPoints, launchSitePoints } from '../forecast/launch-sites.js';
 
@@ -39,21 +37,24 @@ async function _bulkMoveToFolder(toFolder, metas) {
 async function _loadSelectedJobs() {
   var paths = getMvMode() ? Array.from(st.mv.selected) : Array.from(_selectedJobs);
   if (!paths.length) return null;
+  // route_index is a list-shaped/computed field (job_store.attach_route_index),
+  // not part of a single job's job_params.json — read it from the jobs cache.
+  var riByPath = {};
+  _jobsCache.forEach(function(j){ riByPath[j.path] = j.route_index; });
   var jobs = [];
   for (var i = 0; i < paths.length; i++) {
     try {
       var data = await apiGet(jobApiUrl(paths[i]));
-      jobs.push({path: paths[i], params: data.params});
+      jobs.push({path: paths[i], params: data.params, route_index: riByPath[paths[i]]});
     } catch { /* skip */ }
   }
   if (!jobs.length) return null;
   jobs.sort(function(a, b) {
-    var soA = a.params.sort_order, soB = b.params.sort_order;
-    var tpA = a.params.takeoff_point_4326 != null, tpB = b.params.takeoff_point_4326 != null;
-    var tierA = soA != null ? 0 : tpA ? 1 : 2;
-    var tierB = soB != null ? 0 : tpB ? 1 : 2;
+    var riA = a.route_index, riB = b.route_index;
+    var tierA = riA != null ? 0 : 1;
+    var tierB = riB != null ? 0 : 1;
     if (tierA !== tierB) return tierA - tierB;
-    if (soA != null && soB != null) return soA - soB;
+    if (riA != null && riB != null) return riA - riB;
     return 0;
   });
   paths = jobs.map(function(j){ return j.path; });
@@ -187,55 +188,9 @@ export async function openGoogleMaps() {
   }
 }
 
-export async function routeRename() {
-  var result = await _loadSelectedJobs();
-  if (!result) return;
-  var jobs = result.jobs.filter(function(j) {
-    return j.params.sort_order != null || j.params.takeoff_point_4326 != null;
-  });
-  if (!jobs.length) return;
-  openRouteRenameModal(jobs.length, function() { _doRouteRename(jobs); });
-}
+var _exportRouteExampleJob = null;  // first selected job, for the live filename preview
 
-async function _doRouteRename(jobs) {
-  // Naming convention (YYYYMMDD-NN- prefix, idempotent strip) lives server-side
-  // in POST /api/jobs/route_rename so the UI and MCP share one implementation.
-  var mv = getMvMode();
-  // Snapshot the current selection so we can restore it after the paths change.
-  var origSel = mv ? Array.from(st.mv.selected) : Array.from(_selectedJobs);
-  var paths = jobs.map(function(j) { return j.path; });
-  var activeIdx = jobs.findIndex(function(j) { return st._activeJob === j.path; });
-  var remap = {};   // old path -> new path, for selection restore
-  try {
-    var data = await apiPost('/api/jobs/route_rename', {paths: paths});
-    if (activeIdx >= 0 && data.renamed && data.renamed[activeIdx]) {
-      st._activeJob = data.renamed[activeIdx].path;
-    }
-    (data.renamed || []).forEach(function(r) {
-      if (r.path !== r.old_path) remap[r.old_path] = r.path;
-    });
-  } catch(err) {
-    showError('Route rename failed: ' + (err.detail || err.message));
-  }
-
-  // Map the previous selection onto the new (renamed) paths.
-  var newSel = origSel.map(function(p){ return remap[p] || p; });
-
-  if (mv) {
-    // Set the new paths first; reloading the map re-applies the selection visuals
-    // (and rebuilds the layer cache that still holds the old, now-stale paths).
-    mvReplaceSelection(newSel);
-    await loadJobsList();
-    await mvReload();
-  } else {
-    clearSelection();
-    await loadJobsList();          // prunes the now-stale old paths
-    var want = new Set(newSel);
-    _jobsCache.forEach(function(j){ if (want.has(j.path)) toggleJobSelection(j, true); });
-  }
-}
-
-export function exportRoute() {
+export async function exportRoute() {
   var modal = document.getElementById('export-route-modal');
   var desc  = document.getElementById('export-route-desc');
   var err   = document.getElementById('export-route-error');
@@ -245,8 +200,43 @@ export function exportRoute() {
     + (n !== 1 ? 's' : '') + ' to a folder on disk.';
   err.style.display = 'none';
   document.getElementById('export-route-dest').value = '';
+  var today = new Date();
+  document.getElementById('export-route-date').value =
+    today.getFullYear().toString()
+    + String(today.getMonth() + 1).padStart(2, '0')
+    + String(today.getDate()).padStart(2, '0');
+  document.getElementById('export-route-numbered').checked = true;
+  document.getElementById('export-route-prefix').value = '';
+  document.getElementById('export-route-suffix').value = '';
   modal.classList.add('open');
   setTimeout(function(){ document.getElementById('export-route-dest').focus(); }, 50);
+
+  _exportRouteExampleJob = null;
+  updateExportRouteExample();
+  var result = await _loadSelectedJobs();
+  if (result && result.jobs.length) _exportRouteExampleJob = result.jobs[0];
+  updateExportRouteExample();
+}
+
+// Best-effort filename preview for the first selected job. Padding is guessed
+// from that job's own index (server-authoritative rule is the folder's max
+// route_index >= 100) — close enough for a live example, not load-bearing.
+export function updateExportRouteExample() {
+  var el = document.getElementById('export-route-example');
+  if (!el) return;
+  if (!_exportRouteExampleJob) { el.textContent = ''; return; }
+  var date = document.getElementById('export-route-date').value.trim();
+  var numbered = document.getElementById('export-route-numbered').checked;
+  var prefix = document.getElementById('export-route-prefix').value || '';
+  var suffix = document.getElementById('export-route-suffix').value || '';
+  var name = (_exportRouteExampleJob.params && _exportRouteExampleJob.params.job_name)
+    || _exportRouteExampleJob.path.split('/').pop();
+  var ri = _exportRouteExampleJob.route_index;
+
+  var head = '';
+  if (date) head += date + '-';
+  if (numbered && ri != null) head += String(ri).padStart(ri >= 100 ? 3 : 2, '0') + '-';
+  el.textContent = head + prefix + name + suffix + '.kmz';
 }
 
 export function closeExportRouteModal() {
@@ -272,14 +262,27 @@ export async function submitExportRoute() {
     return;
   }
 
+  var body = {
+    dest_dir: dest,
+    paths: result.paths,
+    prefix_date: document.getElementById('export-route-date').value.trim() || null,
+    number_by_route: document.getElementById('export-route-numbered').checked,
+    prefix: document.getElementById('export-route-prefix').value || '',
+    suffix: document.getElementById('export-route-suffix').value || '',
+  };
+
   try {
-    var data = await apiPost('/api/export-route', {dest_dir: dest, paths: result.paths});
+    var data = await apiPost('/api/export-route', body);
+    var excl = data.excluded || {skipped: 0, no_takeoff: 0};
+    var exclTotal = excl.skipped + excl.no_takeoff;
     // Keep the button disabled and show success — the modal auto-closes shortly.
-    btn.textContent = '✓ ' + data.copied + ' file' + (data.copied !== 1 ? 's' : '') + ' copied';
+    var msg = '✓ ' + data.copied + ' file' + (data.copied !== 1 ? 's' : '') + ' copied';
+    if (exclTotal) msg += ' · ' + exclTotal + ' job' + (exclTotal !== 1 ? 's' : '') + ' excluded';
+    btn.textContent = msg;
     setTimeout(function() {
       closeExportRouteModal();
       btn.disabled = false; btn.textContent = 'Export';  // reset for next open
-    }, 1500);
+    }, 1800);
   } catch(e) {
     err.textContent = e.detail || ('Export failed: ' + e.message);
     err.style.display = 'block';

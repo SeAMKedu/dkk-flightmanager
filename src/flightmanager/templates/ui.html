@@ -253,7 +253,6 @@
       <button class="sel-action" onclick="exportRoute()">Export Route</button>
       <span class="mv-sep"></span>
       <button class="sel-action" id="mv-autoroute-btn" onclick="mvAutoRoute()">Auto route</button>
-      <button class="sel-action" onclick="routeRename()">Route rename</button>
       <span class="mv-sep"></span>
       <button class="sel-action" id="mv-merge-btn" onclick="unifiedMerge()">Merge</button>
       <button class="sel-action" id="mv-move-btn" onclick="unifiedBulkMove()">Move</button>
@@ -463,6 +462,23 @@
       <p id="export-route-desc">Copies .kmz and homes KML for all route jobs to a folder on disk.</p>
       <label>Destination folder</label>
       <input type="text" id="export-route-dest" placeholder="~/Desktop/route" autocomplete="off">
+      <label>Date prefix (blank = none)</label>
+      <input type="text" id="export-route-date" placeholder="YYYYMMDD" maxlength="8" autocomplete="off" oninput="updateExportRouteExample()">
+      <label class="export-route-chk-row">
+        <input type="checkbox" id="export-route-numbered" checked onchange="updateExportRouteExample()">
+        Number by flight order
+      </label>
+      <div class="export-route-row2">
+        <div>
+          <label>Prefix</label>
+          <input type="text" id="export-route-prefix" placeholder="" autocomplete="off" oninput="updateExportRouteExample()">
+        </div>
+        <div>
+          <label>Suffix</label>
+          <input type="text" id="export-route-suffix" placeholder="" autocomplete="off" oninput="updateExportRouteExample()">
+        </div>
+      </div>
+      <div id="export-route-example"></div>
       <div id="export-route-error" style="display:none;color:#f87171;font-size:11px;margin-top:4px"></div>
       <button id="export-route-submit" onclick="submitExportRoute()">Export</button>
     </div>
@@ -536,20 +552,6 @@
     </div>
     <div id="move-footer">
       <button class="cancel-btn" onclick="closeMoveModal()">Cancel</button>
-    </div>
-  </div>
-</div>
-
-<div id="route-rename-modal">
-  <div id="route-rename-card">
-    <div class="batch-hdr">
-      <span>Route Rename</span>
-      <button class="batch-close" onclick="closeRouteRenameModal()">&#10005;</button>
-    </div>
-    <div id="route-rename-body"><p id="route-rename-msg"></p></div>
-    <div id="route-rename-footer">
-      <button id="route-rename-confirm-btn" onclick="confirmRouteRenameAction()">Rename</button>
-      <button class="cancel-btn" onclick="closeRouteRenameModal()">Cancel</button>
     </div>
   </div>
 </div>
