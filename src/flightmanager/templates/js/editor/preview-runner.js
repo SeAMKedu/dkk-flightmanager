@@ -1,7 +1,8 @@
 // ── Preview & Export runners ──────────────────────────────────────────────────
 
 import { st } from '../core/state.js';
-import { apiPost } from '../core/api.js';
+import { apiPost, apiPatch } from '../core/api.js';
+import { jobApiUrl } from '../core/utils.js';
 import { xbUpdate } from '../core/dirty-tracking.js';
 import { getParams, showError, clearError } from './form-controls.js';
 import { onPreviewDone } from '../map/map-layers.js';
@@ -28,6 +29,21 @@ export async function startExport() {
   clearError();
   var jn = document.getElementById('jname').value.trim();
   if (!jn) { showError('Enter a job name.'); return; }
+  // Name changed on an existing job: rename the job dir first so Save
+  // overwrites it in place. Exporting straight under the new name would
+  // create a copy and leave the old job behind, with no sort_order on
+  // the copy (it drops to the end of the list).
+  if (st._activeJob && st._activeJob.split('/').pop() !== jn) {
+    try {
+      var r = await apiPatch(jobApiUrl(st._activeJob), {new_name: jn});
+      st._activeJob = r.path;
+      st._ownSavedJob = r.path;
+    } catch(e) {
+      if (e.status !== 404) {  // 404 = dir gone externally; export recreates it
+        showError(e.detail || ('Rename failed: ' + e.message)); return;
+      }
+    }
+  }
   if (st.editMode) {
     // import saveEdit at runtime to avoid circular issues
     var pe = await import('./polygon-edit.js');
