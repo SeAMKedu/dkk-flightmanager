@@ -3,6 +3,7 @@
 import { st } from '../core/state.js';
 import { apiPost, apiPatch } from '../core/api.js';
 import { jobApiUrl } from '../core/utils.js';
+import { watchProgress } from '../core/sse.js';
 import { xbUpdate } from '../core/dirty-tracking.js';
 import { getParams, showError, clearError } from './form-controls.js';
 import { onPreviewDone } from '../map/map-layers.js';
@@ -82,29 +83,14 @@ async function runJob(endpoint, params, label, onDone) {
   console.log('[' + label + '] job_id=' + jid);
 
   if (st.currentSSE) st.currentSSE.close();
-  st.currentSSE = new EventSource('/api/progress/' + jid);
-
-  st.currentSSE.onmessage = function(e) {
-    var d;
-    try { d = JSON.parse(e.data); } catch { console.error('SSE parse error', e.data); return; }
-    console.log('[sse]', d.stage, d.pct + '%', d.msg || '');
-    if (d.stage === 'keepalive') return;
-    if (d.stage === 'error') {
-      st.currentSSE.close(); onErr(d.msg);
-    } else if (d.stage === 'done') {
-      st.currentSSE.close(); finishRun(); onDone(d.payload);
-    } else {
+  st.currentSSE = watchProgress('/api/progress/' + jid, {
+    onProgress: function(d) {
       showPg(true, d.pct, d.msg);
       showToast(null, d.pct, d.msg);
-    }
-  };
-
-  st.currentSSE.onerror = function(ev) {
-    console.error('[sse] onerror', ev, 'readyState='+st.currentSSE.readyState);
-    if (st.currentSSE.readyState === EventSource.CLOSED) return;
-    st.currentSSE.close();
-    onErr('SSE connection lost (check server terminal for details).');
-  };
+    },
+    onDone: function(payload) { finishRun(); onDone(payload); },
+    onError: onErr,
+  });
 }
 
 function showPg(on, pct, msg) {

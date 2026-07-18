@@ -4,7 +4,7 @@ import { st } from '../core/state.js';
 import { map, lrs, clearAllLayers, resetMapToUserLocation } from '../map/map-init.js';
 import { escHtml, jobApiUrl } from '../core/utils.js';
 import { apiGet, apiPost, apiPatch, apiDelete } from '../core/api.js';
-import { confirmIfDirty, xbUpdate } from '../core/dirty-tracking.js';
+import { confirmIfDirty, markDirty, xbUpdate } from '../core/dirty-tracking.js';
 import { showError, clearError, updateFolderHint, updateGsd, setRadiusLinked,
          setSub, setSimpAuto, setSimpManual, _setEditedPoly,
          _setSec } from '../editor/form-controls.js';
@@ -283,7 +283,12 @@ export function initColorPalette(colors) {
 }
 
 document.getElementById('job-color').addEventListener('change', async function() {
-  if (!st._activeJob) return;
+  if (!st._activeJob) {
+    // Unsaved job: nothing to PATCH — the colour rides along on Save, so it
+    // must count as an unsaved change for the leave-confirm.
+    markDirty();
+    return;
+  }
   try {
     st._ownSavedJob = st._activeJob;
     await apiPatch(jobApiUrl(st._activeJob), {color: this.value});

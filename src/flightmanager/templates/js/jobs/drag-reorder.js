@@ -1,7 +1,7 @@
 // ── Drag-and-drop reordering ──────────────────────────────────────────────────
 
 import { st } from '../core/state.js';
-import { jobApiUrl } from '../core/utils.js';
+import { jobApiUrl, haversineM } from '../core/utils.js';
 import { apiPost, apiPatch } from '../core/api.js';
 import { loadJobsList } from './jobs-panel.js';
 // Circular — only called at runtime:
@@ -35,16 +35,6 @@ export async function _finishDrop(group, folderKey, targetPath, pos) {
   } catch(e) { console.error('[reorder]', e); }
 }
 
-function _haversineDeg(lat1, lng1, lat2, lng2) {
-  var R = 6371000;
-  var dLat = (lat2 - lat1) * Math.PI / 180;
-  var dLng = (lng2 - lng1) * Math.PI / 180;
-  var a = Math.sin(dLat/2)*Math.sin(dLat/2)
-    + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)
-    * Math.sin(dLng/2)*Math.sin(dLng/2);
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-}
-
 function _greedyTSP(pts) {
   if (pts.length <= 1) return pts.slice();
   var remaining = pts.slice();
@@ -56,7 +46,7 @@ function _greedyTSP(pts) {
     var last = route[route.length - 1];
     var bestDist = Infinity, bestIdx = 0;
     for (var i = 0; i < remaining.length; i++) {
-      var d = _haversineDeg(last.lat, last.lng, remaining[i].lat, remaining[i].lng);
+      var d = haversineM(last.lat, last.lng, remaining[i].lat, remaining[i].lng);
       if (d < bestDist) { bestDist = d; bestIdx = i; }
     }
     route.push(remaining.splice(bestIdx, 1)[0]);
@@ -72,7 +62,7 @@ function _greedyTSPContinue(pts, anchorLat, anchorLng) {
   while (remaining.length) {
     var bestDist = Infinity, bestIdx = 0;
     for (var i = 0; i < remaining.length; i++) {
-      var d = _haversineDeg(curLat, curLng, remaining[i].lat, remaining[i].lng);
+      var d = haversineM(curLat, curLng, remaining[i].lat, remaining[i].lng);
       if (d < bestDist) { bestDist = d; bestIdx = i; }
     }
     var next = remaining.splice(bestIdx, 1)[0];

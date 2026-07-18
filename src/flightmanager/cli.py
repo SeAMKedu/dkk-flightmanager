@@ -87,73 +87,66 @@ def _apply_run_overrides(  # noqa: C901
     offline: bool,
 ) -> None:
     """Apply CLI overrides to cfg in-place. Raises typer.Exit(1) on invalid values."""
+    from flightmanager.config import apply_config_overrides
+
     if offline:
         cfg.cache.offline = True
 
     if drone is not None:
         _set_drone_or_exit(cfg, drone)
+
+    try:
+        apply_config_overrides(
+            cfg,
+            height_m=height,
+            subcategory=subcategory,
+            offset_m=offset,
+            simplify=simplify,
+            keepout=False if no_keepout else None,
+            preview_radius_m=preview_radius,
+            home_buffer_m=buffer,
+            homes_distance_m=homes_distance,
+            strict=True,
+            # Only re-derive the A2 keep-out when the subcategory was overridden
+            # and no explicit --buffer was given (historic CLI semantics).
+            resolve_home_buffer=subcategory is not None and buffer is None,
+        )
+    except ValueError as e:
+        typer.echo(f"Error: {e}.", err=True)
+        raise typer.Exit(1)
+
+    # Narration (values are already applied above).
+    if drone is not None:
         typer.echo(f"Drone override: {drone} ({cfg.active_drone().label})")
-
     if height is not None:
-        active = cfg.active_drone()
-        gsd = active.gsd_from_height(height)
-        cfg.flight.target_gsd_cm = gsd
-        cfg.flight.max_height_agl_m = max(cfg.flight.max_height_agl_m, height + 1)
-        typer.echo(f"Height override: {height:.0f} m AGL  (GSD {gsd:.2f} cm/px)")
-
-    if subcategory:
-        sub = subcategory.upper()
-        if sub not in ("A2", "A3"):
-            typer.echo("Error: --subcategory must be A2 or A3.", err=True)
-            raise typer.Exit(1)
-        cfg.home_safety.operating_subcategory = sub
-        if buffer is None:
-            cfg.home_safety.home_buffer_m = cfg.resolve_home_buffer_m()
         typer.echo(
-            f"Subcategory override: {sub}  "
+            f"Height override: {height:.0f} m AGL  "
+            f"(GSD {cfg.flight.target_gsd_cm:.2f} cm/px)"
+        )
+    if subcategory:
+        typer.echo(
+            f"Subcategory override: {subcategory.upper()}  "
             f"(buffer {cfg.home_safety.home_buffer_m:.0f} m)"
         )
-
     if buffer is not None:
-        cfg.home_safety.home_buffer_m = buffer
         typer.echo(f"Buffer override: {buffer:.0f} m")
-
     if homes_distance is not None:
-        cfg.home_safety.home_include_buffer_m = homes_distance
         typer.echo(f"Homes distance override: {homes_distance:.0f} m")
-
     if preview_radius is not None:
-        cfg.home_safety.preview_radius_m = preview_radius
         typer.echo(f"Preview radius override: {preview_radius:.0f} m")
-
     if simplify is not None:
-        if simplify.lower() == "auto":
-            cfg.polygon.simplify_mode = "auto"
+        if cfg.polygon.simplify_mode == "auto":
             typer.echo(
                 f"Simplify override: auto (target ≤{cfg.polygon.auto_simplify_max_vertices} vertices)"
             )
         else:
-            try:
-                tol = float(simplify)
-                if tol < 0:
-                    raise ValueError
-                cfg.polygon.simplify_mode = "fixed"
-                cfg.polygon.simplify_tolerance_m = tol
-                typer.echo(f"Simplify override: {tol:.1f} m tolerance")
-            except ValueError:
-                typer.echo(
-                    "Error: --simplify must be 'auto' or a non-negative number.",
-                    err=True,
-                )
-                raise typer.Exit(1)
-
+            typer.echo(
+                f"Simplify override: {cfg.polygon.simplify_tolerance_m:.1f} m tolerance"
+            )
     if offset is not None:
-        cfg.polygon.survey_offset_m = offset
         direction = "outward" if offset > 0 else ("inward" if offset < 0 else "none")
         typer.echo(f"Survey offset override: {offset:+.1f} m ({direction})")
-
     if no_keepout:
-        cfg.home_safety.offset_enabled = False
         typer.echo(
             "⚠  Keep-out disabled — buildings will NOT be subtracted from the survey polygon. "
             "Verify distances to all buildings manually before flying."
@@ -867,58 +860,22 @@ def _collect_job_centroids(
     out_dir: Path, folder: str | None
 ) -> list[tuple[float, float]]:
     """Return (lat, lon) centroids of all job polygons in *out_dir* (or one folder)."""
-    from shapely.geometry import shape
+    from flightmanager.storage.job_store import job_centroids
 
-    from flightmanager.storage.job_store import best_polygon, is_job_dir
-
-    points: list[tuple[float, float]] = []
-    base = out_dir / folder if folder else out_dir
-    if not base.exists():
-        return points
-    for d in sorted(base.iterdir()):
-        if not d.is_dir() or not is_job_dir(d):
-            continue
-        geom = best_polygon(d)
-        if not geom:
-            continue
-        c = shape(geom).centroid
-        points.append((c.y, c.x))
-    return points
+    if not out_dir.exists():
+        return []
+    return job_centroids(out_dir, folder=folder)
 
 
 def _collect_stale_paths(
     output_dir: Path, cache_config, folder: Optional[str]
 ) -> list[str]:
     """Return job paths flagged stale (skipping untouched skeletons), optionally one folder."""
-    import json
-
-    from flightmanager.storage.job_store import (
-        refresh_status,
-        resolve_job_dir,
-        scan_jobs,
-    )
+    from flightmanager.storage.job_store import scan_stale_jobs
     from flightmanager.storage.manifest import PIPELINE_VERSION
 
-    targets: list[str] = []
-    for group in scan_jobs(output_dir):
-        if folder and group["name"] != folder:
-            continue
-        for card in group["jobs"]:
-            if card.get("untouched"):
-                continue
-            _, _, jd = resolve_job_dir(output_dir, card["path"])
-            manifest_path = jd / "manifest.json"
-            if not manifest_path.exists():
-                continue
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if refresh_status(manifest, cache_config, PIPELINE_VERSION)[
-                "needs_refresh"
-            ]:
-                targets.append(card["path"])
-    return targets
+    stale = scan_stale_jobs(output_dir, cache_config, PIPELINE_VERSION, folder=folder)
+    return [e["path"] for e in stale]
 
 
 @app.command("refresh")

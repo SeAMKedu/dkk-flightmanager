@@ -1,7 +1,6 @@
 // ── Map view: stat panel ────────────────────────────────────────────────────
 
 import { escHtml } from '../core/utils.js';
-import { apiGet } from '../core/api.js';
 import { st } from '../core/state.js';
 import { computeBatteryGroups, batteryCapMinFor } from './battery-timeline.js';
 import {
@@ -9,6 +8,7 @@ import {
   rtkNearestHtml, rtkFooterHtml, fetchFitCircle, drawRtkFit, clearRtkFit,
   rtkSelectionHtml, hasRtkLayer,
 } from './rtk-stations.js';
+import { clearMgrsLayer, renderMgrsPanel } from './mgrs-tiles.js';
 
 var _statBinMap = {};
 
@@ -18,24 +18,39 @@ var _LOST_PAL = ['#4ade80','#a3e635','#fde047','#fb923c','#ef4444'];
 var _TIME_PAL = ['#f0fdf4','#86efac','#4ade80','#22c55e','#16a34a'];
 var _SUB_PAL  = {A1:'#10b981', A2:'#f59e0b', A3:'#3b82f6'};
 var _ND_COL   = '#94a3b8';
-// Distinct hues for MGRS tiles (cycled). Job tiles vs neighbours differ by style.
-var _MGRS_PAL = ['#06b6d4','#8b5cf6','#ec4899','#f59e0b','#10b981','#ef4444',
-                 '#3b82f6','#84cc16','#f97316','#a855f7','#14b8a6','#eab308'];
 
-var _mgrsLayer = null;                       // Leaflet layer group for tile outlines
-var _mgrsCache = { folder: undefined, data: null };  // folder-stable tile data
+// Layer modes draw their own map overlay + async legend (folder-keyed, in their
+// own module — mgrs-tiles.js / rtk-stations.js). Each registers its clear() so
+// switching modes tears down every other overlay, and `dims` marks whether the
+// basemap should darken under it. Adding a stat mode with a map layer = one
+// module + one entry here.
+var _LAYER_MODES = {
+  mgrs: { clear: clearMgrsLayer, dims: false,
+          render: function(body) { renderMgrsPanel(body); } },
+  rtk:  { clear: clearRtkLayer,  dims: true,
+          render: function(body, mvSelected) { _stRtk(body, mvSelected); } },
+};
 
-
-// Modes that recolor the job polygons. 'normal', 'mgrs' and 'rtk' leave jobs in
-// their own colours so they read against the overlay.
-export function statModeColorsJobs() {
-  return st.stat.mode !== 'normal' && st.stat.mode !== 'mgrs' && st.stat.mode !== 'rtk';
+// Tear down every layer-mode overlay except *except* (null = all). Called on
+// mode change and by map-view on exit so nothing leaks into the job editor.
+export function clearStatLayers(except) {
+  Object.keys(_LAYER_MODES).forEach(function(m) {
+    if (m !== except) _LAYER_MODES[m].clear();
+  });
 }
 
-// Modes that dim the basemap: every recolouring mode, plus 'rtk' (the station
-// dots/rings sit on the basemap, so darkening lifts them the same way).
+// Modes that recolor the job polygons. 'normal' and the layer modes leave jobs
+// in their own colours so they read against the overlay.
+export function statModeColorsJobs() {
+  return st.stat.mode !== 'normal' && !_LAYER_MODES[st.stat.mode];
+}
+
+// Modes that dim the basemap: every recolouring mode, plus layer modes that ask
+// for it (rtk — the station dots/rings sit on the basemap, so darkening lifts
+// them the same way).
 export function statModeDims() {
-  return statModeColorsJobs() || st.stat.mode === 'rtk';
+  var lm = _LAYER_MODES[st.stat.mode];
+  return statModeColorsJobs() || !!(lm && lm.dims);
 }
 
 export function getMvStatColor(props) {
@@ -54,12 +69,11 @@ export function renderStatPanel(allFeatures, mvSelected) {
   var body = document.getElementById('mv-stat-body');
   if (!body) return;
 
-  // MGRS / RTK modes draw their own overlay + legend (async, folder-keyed);
-  // every other mode clears both.
-  if (st.stat.mode === 'mgrs') { clearRtkLayer(); _stMgrs(body); return; }
-  if (st.stat.mode === 'rtk')  { clearMgrsLayer(); _stRtk(body, mvSelected); return; }
-  clearMgrsLayer();
-  clearRtkLayer();
+  // Layer modes draw their own overlay + legend (async, folder-keyed); every
+  // mode change tears down the other layers via the registry.
+  clearStatLayers(st.stat.mode);
+  var lm = _LAYER_MODES[st.stat.mode];
+  if (lm) { lm.render(body, mvSelected); return; }
 
   var sel = mvSelected && mvSelected.size > 0 ? mvSelected : null;
   var active = sel ? allFeatures.filter(function(f) { return sel.has(f.properties.path); }) : allFeatures;
@@ -137,78 +151,6 @@ function _fmtMin(m) {
 
 export function _mvStatJobClick(path) {
   import('../map/map-view.js').then(function(m){ m._mvStatJobClickInternal(path); });
-}
-
-// ── MGRS tiles mode ───────────────────────────────────────────────────────────
-
-export function clearMgrsLayer() {
-  if (_mgrsLayer) { _mgrsLayer.remove(); _mgrsLayer = null; }
-}
-
-function _tileColor(i) { return _MGRS_PAL[i % _MGRS_PAL.length]; }
-
-async function _stMgrs(body) {
-  var folder = st.mv.currentFolder;
-  if (_mgrsCache.folder === folder && _mgrsCache.data) {
-    body.innerHTML = _mgrsLegend(_mgrsCache.data);
-    if (_mgrsCache.data.grid_ok) _drawMgrsTiles(_mgrsCache.data.tiles);
-    return;
-  }
-  body.innerHTML = '<div class="mv-st-nodata">Loading tiles…</div>';
-  try {
-    var url = '/api/mgrs_tiles' + (folder ? '?folder=' + encodeURIComponent(folder) : '');
-    var data = await apiGet(url);
-    if (st.stat.mode !== 'mgrs') return;  // mode changed while loading
-    _mgrsCache = { folder: folder, data: data };
-    body.innerHTML = _mgrsLegend(data);
-    if (data.grid_ok) _drawMgrsTiles(data.tiles);
-  } catch (e) {
-    console.error('[mgrs]', e);
-    body.innerHTML = '<div class="mv-st-nodata">MGRS tiles unavailable</div>';
-  }
-}
-
-function _mgrsLegend(data) {
-  if (!data.grid_ok || !data.tiles.length) {
-    return '<div class="mv-st-nodata">' + escHtml(data.grid_msg || 'MGRS grid not available') + '</div>';
-  }
-  var r = '<div class="mv-st-div">Job tiles + neighbours</div>';
-  data.tiles.forEach(function (t, i) {
-    var col = _tileColor(i);
-    var note = t.is_job ? (t.job_count + (t.job_count === 1 ? ' job' : ' jobs')) : 'neighbour';
-    var swCls = t.is_job ? 'mv-st-sw' : 'mv-st-sw mv-st-sw-nb';
-    r += '<div class="mv-st-brow"><span class="' + swCls + '" style="background:' + col
-      + '"></span><span class="mv-st-bl">' + escHtml(t.id) + '</span>'
-      + '<span class="mv-st-bc">' + note + '</span></div>';
-  });
-  return r;
-}
-
-function _drawMgrsTiles(tiles) {
-  import('../map/map-init.js').then(function (m) {
-    clearMgrsLayer();
-    var grp = L.layerGroup();
-    tiles.forEach(function (t, i) {
-      if (!t.geometry) return;
-      var col = _tileColor(i);
-      L.geoJSON(t.geometry, { style: {
-        color: col, weight: t.is_job ? 2.5 : 1.5, opacity: 0.95,
-        dashArray: t.is_job ? null : '5,5',
-        fill: true, fillColor: col, fillOpacity: t.is_job ? 0.14 : 0.05,
-      } }).addTo(grp);
-      if (t.center) {
-        L.marker([t.center[0], t.center[1]], {
-          interactive: false,
-          icon: L.divIcon({
-            className: 'mgrs-tile-label' + (t.is_job ? ' mgrs-job' : ''),
-            html: t.id, iconSize: [0, 0],
-          }),
-        }).addTo(grp);
-      }
-    });
-    grp.addTo(m.map);
-    _mgrsLayer = grp;
-  });
 }
 
 // ── RTK base stations mode ────────────────────────────────────────────────────

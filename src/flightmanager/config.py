@@ -542,6 +542,131 @@ class AppConfig(BaseModel):
         return max(A2_MIN_SEPARATION_M, height_m)
 
 
+def apply_template_settings(cfg: AppConfig, ts: dict) -> None:  # noqa: C901
+    """Apply a template_settings dict (overlaps, safety, advanced mode) to *cfg* in-place."""
+    if ts.get("overlap_front_pct") is not None:
+        cfg.flight.overlap_front_pct = int(ts["overlap_front_pct"])
+    if ts.get("overlap_side_pct") is not None:
+        cfg.flight.overlap_side_pct = int(ts["overlap_side_pct"])
+    if ts.get("takeoff_security_height_m") is not None:
+        cfg.flight.takeoff_security_height_m = float(ts["takeoff_security_height_m"])
+    if ts.get("rth_height_m") is not None:
+        cfg.flight.rth_height_m = float(ts["rth_height_m"])
+    if ts.get("rc_lost_action") is not None:
+        cfg.flight.rc_lost_action = str(ts["rc_lost_action"])
+    if ts.get("finish_action") is not None:
+        cfg.flight.finish_action = str(ts["finish_action"])
+    cfg.flight.advanced_mode = bool(ts.get("advanced_mode", False))
+    if ts.get("adv_min_height_m") is not None:
+        cfg.flight.adv_min_height_m = float(ts["adv_min_height_m"])
+    if ts.get("adv_max_height_m") is not None:
+        cfg.flight.adv_max_height_m = float(ts["adv_max_height_m"])
+    if ts.get("adv_powerline_clearance_m") is not None:
+        cfg.flight.adv_powerline_clearance_m = float(ts["adv_powerline_clearance_m"])
+    if ts.get("adv_slope_f") is not None:
+        cfg.flight.adv_slope_f = float(ts["adv_slope_f"])
+    if ts.get("adv_min_dip_m") is not None:
+        cfg.flight.adv_min_dip_m = float(ts["adv_min_dip_m"])
+
+
+def apply_config_overrides(  # noqa: C901
+    cfg: AppConfig,
+    *,
+    drone: str | None = None,
+    height_m: float | None = None,
+    subcategory: str | None = None,
+    offset_m: float | None = None,
+    simplify: str | float | None = None,
+    keepout: bool | None = None,
+    preview_radius_m: float | None = None,
+    speed_ms: float | None = None,
+    home_buffer_m: float | None = None,
+    homes_distance_m: float | None = None,
+    template_settings: dict | None = None,
+    strict: bool = False,
+    resolve_home_buffer: bool = True,
+) -> AppConfig:
+    """Apply per-job overrides to *cfg* in-place — the one implementation shared
+    by the web API, the MCP server and the CLI.
+
+    ``home_buffer_m`` is an explicit override and wins over derivation; otherwise
+    the effective A2 keep-out is re-resolved *last*, after the GSD and
+    advanced-mode fields are final, so A2 resolves against the height the drone
+    actually flies near buildings.
+
+    With ``strict`` a bad *subcategory* or *simplify* raises :class:`ValueError`
+    (CLI semantics); without it they are coerced — bad subcategory ignored, bad
+    simplify falls back to auto (API semantics). An unknown *drone* always
+    raises :class:`ValueError`.
+    """
+    if drone:
+        cfg.set_active_drone(drone)  # ValueError on unknown profile
+
+    if height_m is not None:
+        active = cfg.active_drone()
+        cfg.flight.target_gsd_cm = active.gsd_from_height(height_m)
+        cfg.flight.max_height_agl_m = max(cfg.flight.max_height_agl_m, height_m + 1)
+
+    if subcategory:
+        sub = subcategory.upper()
+        if sub in ("A2", "A3"):
+            cfg.home_safety.operating_subcategory = sub
+        elif strict:
+            raise ValueError("subcategory must be A2 or A3")
+
+    if offset_m is not None:
+        cfg.polygon.survey_offset_m = offset_m
+
+    if simplify is not None:
+        _apply_simplify_spec(cfg, simplify, strict=strict)
+
+    if keepout is not None:
+        cfg.home_safety.offset_enabled = keepout
+
+    if preview_radius_m is not None:
+        cfg.home_safety.preview_radius_m = preview_radius_m
+
+    if speed_ms is not None and speed_ms > 0:
+        cfg.flight.auto_flight_speed_ms = speed_ms
+
+    if homes_distance_m is not None:
+        cfg.home_safety.home_include_buffer_m = homes_distance_m
+
+    # None = leave template fields (incl. advanced_mode) untouched; an empty
+    # dict means "no template" and resets advanced_mode (UI semantics).
+    if template_settings is not None:
+        apply_template_settings(cfg, template_settings)
+
+    if home_buffer_m is not None:
+        cfg.home_safety.home_buffer_m = home_buffer_m
+    elif resolve_home_buffer:
+        cfg.home_safety.home_buffer_m = cfg.resolve_home_buffer_m()
+
+    return cfg
+
+
+def _apply_simplify_spec(cfg: AppConfig, simplify: str | float, strict: bool) -> None:
+    """Apply a simplify spec — ``"auto"`` or a tolerance in metres."""
+    if isinstance(simplify, str) and simplify.lower() == "auto":
+        cfg.polygon.simplify_mode = "auto"
+        return
+    try:
+        tol = float(simplify)
+    except (ValueError, TypeError):
+        if strict:
+            raise ValueError(
+                "simplify must be 'auto' or a non-negative number"
+            ) from None
+        cfg.polygon.simplify_mode = "auto"
+        return
+    if tol < 0:
+        if strict:
+            raise ValueError("simplify must be 'auto' or a non-negative number")
+        tol = 0.0
+    cfg.polygon.simplify_mode = "fixed"
+    cfg.polygon.simplify_tolerance_m = tol
+
+
 def load_config(path: Path | str = "config.toml") -> AppConfig:
     """Load config.toml; fall back to config.example.toml if not found."""
     p = Path(path)

@@ -22,14 +22,14 @@ from pydantic import BaseModel
 
 import flightmanager.web._server_state as _st
 from flightmanager.storage.job_store import (
-    best_polygon,
+    job_centroids,
     load_params,
     params_from_manifest,
-    refresh_status,
     resolve_folder_dir,
     resolve_job_dir,
     route_indices,
     scan_jobs,
+    scan_stale_jobs,
 )
 
 router = APIRouter()
@@ -272,28 +272,10 @@ def _resolve_centroids(folder: str | None, paths: str | None):
 
     Centroids are (lat, lon) of each job's best polygon; root jobs when neither given.
     """
-    from shapely.geometry import shape
-
     output_dir = Path(_st.config.output.output_dir).resolve()
-    if paths:
-        wanted = [p for p in paths.split(",") if p.strip()]
-        job_dirs = [resolve_job_dir(output_dir, p)[2] for p in wanted]
-    else:
-        job_dirs = []
-        for group in scan_jobs(output_dir):
-            if folder is not None and group["name"] != folder:
-                continue
-            for card in group["jobs"]:
-                job_dirs.append(resolve_job_dir(output_dir, card["path"])[2])
+    wanted = [p for p in paths.split(",") if p.strip()] if paths else None
     folder_dir = resolve_folder_dir(output_dir, folder)
-
-    centroids: list[tuple[float, float]] = []
-    for jd in job_dirs:
-        geom = best_polygon(jd)
-        if geom:
-            c = shape(geom).centroid
-            centroids.append((c.y, c.x))
-    return centroids, folder_dir
+    return job_centroids(output_dir, folder=folder, paths=wanted), folder_dir
 
 
 @router.get("/api/forecast")
@@ -328,32 +310,9 @@ async def refresh_scan(folder: str | None = None):
     from flightmanager.storage.manifest import PIPELINE_VERSION
 
     output_dir = Path(_st.config.output.output_dir).resolve()
-    stale: list[dict] = []
-    for group in scan_jobs(output_dir):
-        if folder is not None and group["name"] != folder:
-            continue
-        for card in group["jobs"]:
-            if card.get("untouched"):
-                continue
-            _, _, job_dir = resolve_job_dir(output_dir, card["path"])
-            manifest_path = job_dir / "manifest.json"
-            if not manifest_path.exists():
-                continue
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            status = refresh_status(manifest, _st.config.cache, PIPELINE_VERSION)
-            if status["needs_refresh"]:
-                stale.append(
-                    {
-                        "path": card["path"],
-                        "name": card["name"],
-                        "folder": card["folder"],
-                        "reasons": status["reasons"],
-                        "missing_tiles": status["missing_tiles"],
-                    }
-                )
+    stale = scan_stale_jobs(
+        output_dir, _st.config.cache, PIPELINE_VERSION, folder=folder
+    )
     return {"pipeline_version": PIPELINE_VERSION, "stale": stale}
 
 

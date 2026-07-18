@@ -6,7 +6,7 @@
 // per folder (folder-keyed cache, request-sequence guard) and shared by the
 // stat layer and the popups.
 
-import { escHtml } from '../core/utils.js';
+import { escHtml, haversineM } from '../core/utils.js';
 import { apiGet } from '../core/api.js';
 
 var _rtkCache = { folder: undefined, data: null };
@@ -222,11 +222,7 @@ export function rtkSelectionHtml(data, fit) {
 }
 
 export function distKm(lat1, lon1, lat2, lon2) {
-  var R = 6371.0088, rad = Math.PI / 180;
-  var dp = (lat2 - lat1) * rad, dl = (lon2 - lon1) * rad;
-  var a = Math.sin(dp / 2) * Math.sin(dp / 2)
-    + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dl / 2) * Math.sin(dl / 2);
-  return 2 * R * Math.asin(Math.sqrt(a));
+  return haversineM(lat1, lon1, lat2, lon2) / 1000;
 }
 
 // Popup line(s) for one job: every station within circle_radius_km of the job's

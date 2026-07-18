@@ -8,8 +8,8 @@ import { showError } from '../editor/form-controls.js';
 import { loadJobsList } from '../jobs/jobs-panel.js';
 import { openDeleteModal, openMoveModal } from '../panels/modal-utils.js';
 import { clearTakeoffForMapView, _hideVlos } from '../editor/takeoff.js';
-import { getMvStatColor, statModeColorsJobs, statModeDims, clearMgrsLayer, renderStatPanel } from '../forecast/stat-view.js';
-import { ensureRtkData, clearRtkLayer, rtkPopupHtml } from '../forecast/rtk-stations.js';
+import { getMvStatColor, statModeColorsJobs, statModeDims, clearStatLayers, renderStatPanel } from '../forecast/stat-view.js';
+import { ensureRtkData, rtkPopupHtml } from '../forecast/rtk-stations.js';
 import { showBatteryTimeline, destroyBatteryTimeline } from '../forecast/battery-timeline.js';
 import { showForecastBar, destroyForecastBar, setForecastBarShifted } from '../forecast/forecast-bar.js';
 import { hideCesiumView } from '../three-d/cesium-view.js';
@@ -93,8 +93,7 @@ export function closeMapView() {
   if (_mvHoverPopup) { map.closePopup(_mvHoverPopup); _mvHoverPopup = null; }
   destroyBatteryTimeline();
   destroyForecastBar();
-  clearMgrsLayer();
-  clearRtkLayer();
+  clearStatLayers();
   _mvClearLayers();
   _mvHideDim();
   clearLaunchSites(map);

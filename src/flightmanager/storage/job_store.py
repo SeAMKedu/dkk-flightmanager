@@ -239,12 +239,16 @@ class UnsafePathError(ValueError):
     """
 
 
-class JobRenameError(Exception):
-    """A job rename could not complete. ``status`` maps to an HTTP code."""
+class JobStoreError(Exception):
+    """A job-store operation could not complete. ``status`` maps to an HTTP code."""
 
     def __init__(self, message: str, status: int = 500):
         super().__init__(message)
         self.status = status
+
+
+class JobRenameError(JobStoreError):
+    """A job rename could not complete."""
 
 
 def rename_job_dir(  # noqa: C901
@@ -318,6 +322,219 @@ def rename_job_dir(  # noqa: C901
     return {"path": new_path, "name": new_name, "folder": folder}
 
 
+def ensure_folder_marker(folder_dir: Path) -> None:
+    """Create *folder_dir* (if needed) and its ``.dkk-folder`` group marker."""
+    folder_dir.mkdir(parents=True, exist_ok=True)
+    marker = folder_dir / ".dkk-folder"
+    if not marker.exists():
+        marker.write_text("", encoding="utf-8")
+
+
+def prune_empty_folder(folder_dir: Path) -> bool:
+    """Remove a group folder that holds no jobs any more (dot-files ignored).
+
+    Returns True when the folder was removed. Shared by every operation that
+    can empty a folder (move, delete, merge) so the cleanup rule lives once.
+    """
+    import shutil
+
+    if not folder_dir.is_dir():
+        return False
+    remaining = [d for d in folder_dir.iterdir() if not d.name.startswith(".")]
+    if remaining:
+        return False
+    shutil.rmtree(folder_dir)
+    return True
+
+
+def move_job_dir(output_dir: Path, path: str, to_folder: str | None) -> dict:
+    """Move a job to *to_folder* (``None`` = root); prunes an emptied source folder.
+
+    Returns ``{path, name, folder}``. Raises :class:`JobStoreError` when the
+    source is missing (404) or the destination name collides (409). Shared by
+    the web move route and the MCP ``move_job`` tool.
+    """
+    folder, name, src_dir = resolve_job_dir(output_dir, path)
+    if not src_dir.is_dir():
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    to_folder = to_folder or None
+    if to_folder == folder:
+        return {"path": path, "name": name, "folder": folder}
+    if to_folder:
+        dest_parent = resolve_folder_dir(output_dir, to_folder)
+        ensure_folder_marker(dest_parent)
+    else:
+        dest_parent = output_dir
+    dest_dir = dest_parent / name
+    if dest_dir.exists():
+        raise JobStoreError(
+            f"A job named '{name}' already exists in the target location", status=409
+        )
+    src_dir.rename(dest_dir)
+    if folder:
+        prune_empty_folder(output_dir / folder)
+    new_path = f"{to_folder}/{name}" if to_folder else name
+    return {"path": new_path, "name": name, "folder": to_folder}
+
+
+def clone_job_dir(output_dir: Path, path: str) -> dict:
+    """Clone a job into its own folder as ``<name>-copy`` (params + thumbnail only).
+
+    CLI-only jobs (manifest, no params) clone via ``params_from_manifest``.
+    Returns ``{path, name, folder}``. Raises :class:`JobStoreError` (404/500).
+    """
+    import shutil
+
+    folder, name, src_dir = resolve_job_dir(output_dir, path)
+    if not src_dir.is_dir():
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    params_path = src_dir / "job_params.json"
+    manifest_path = src_dir / "manifest.json"
+    if not params_path.exists() and not manifest_path.exists():
+        raise JobStoreError(f"Job '{path}' has no data to clone", status=404)
+
+    if params_path.exists():
+        params = load_params(src_dir)
+        if params is None:
+            raise JobStoreError("Could not read job_params.json")
+    else:
+        try:
+            src_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            params = params_from_manifest(name, src_manifest)
+        except Exception as exc:
+            raise JobStoreError(str(exc))
+
+    parent_dir = src_dir.parent
+    base = f"{name}-copy"
+    clone_name = base
+    counter = 2
+    while (parent_dir / clone_name).exists():
+        clone_name = f"{base}{counter}"
+        counter += 1
+    clone_dir = parent_dir / clone_name
+    clone_dir.mkdir(parents=True, exist_ok=True)
+
+    params["job_name"] = clone_name
+    params["saved_at"] = datetime.now(timezone.utc).isoformat()
+    save_params(clone_dir, params)
+    thumb_src = src_dir / "thumbnail.svg"
+    if thumb_src.exists():
+        shutil.copy2(thumb_src, clone_dir / "thumbnail.svg")
+
+    clone_path = f"{folder}/{clone_name}" if folder else clone_name
+    return {"path": clone_path, "name": clone_name, "folder": folder}
+
+
+def delete_job_dir(output_dir: Path, path: str) -> None:
+    """Delete a job directory; prunes an emptied parent folder. 404 if missing."""
+    import shutil
+
+    folder, _name, job_dir = resolve_job_dir(output_dir, path)
+    if not job_dir.is_dir():
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    shutil.rmtree(job_dir)
+    if folder:
+        prune_empty_folder(output_dir / folder)
+
+
+def update_params_fields(output_dir: Path, path: str, updates: dict) -> dict:
+    """Merge *updates* into a job's params (atomic write). 404 when no params.
+
+    Returns the updated params dict.
+    """
+    _, _, job_dir = resolve_job_dir(output_dir, path)
+    params = load_params(job_dir) if job_dir.is_dir() else None
+    if params is None:
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    params.update(updates)
+    save_params(job_dir, params)
+    return params
+
+
+def stored_export_args(params: dict) -> dict:
+    """Flatten a job's stored ``job_params`` into export/override kwargs.
+
+    The single reader of the params schema for recompute paths — keys match
+    ``ExportRequest`` field names, so the web router can splat the dict into the
+    model while the MCP re-export feeds the same values to
+    ``apply_config_overrides``. Keep the defaults here in sync with the params
+    writer (``_write_job_params``).
+    """
+    inputs = params.get("inputs", {})
+    flight = params.get("flight", {})
+    poly = params.get("polygon", {})
+    safety = params.get("safety", {})
+    return {
+        "parcel_ids": inputs.get("parcel_ids") or [],
+        "property_ids": inputs.get("property_ids") or [],
+        "drone": flight.get("drone"),
+        "height_m": flight.get("height_m"),
+        "subcategory": flight.get("subcategory", "A3"),
+        "route_angle_deg": flight.get("route_angle_deg"),
+        "speed_ms": flight.get("speed_ms"),
+        "offset_m": poly.get("offset_m") or 0.0,
+        "simplify": poly.get("simplify", "auto"),
+        "keepout": poly.get("keepout", True),
+        "preview_radius_m": safety.get("preview_radius_m"),
+        "custom_polygon": params.get("custom_polygon_4326"),
+        "takeoff_point_4326": params.get("takeoff_point_4326"),
+        "color": params.get("color"),
+        "template_settings": params.get("template_settings") or {},
+    }
+
+
+def open_sort_order_slot(folder_dir: Path, after: int, exclude: set[str]) -> int:
+    """Free the flight-order slot right after ``after`` in ``folder_dir``.
+
+    Bumps every sibling job whose ``sort_order`` is greater than ``after`` by +1
+    (so nothing collides) and returns ``after + 1`` — the slot the caller should
+    assign to the job being inserted. Jobs in ``exclude`` (by directory name) and
+    those without a ``sort_order`` are left untouched. Shared by clone/split/
+    merge/un-skip (web) and the MCP un-skip.
+    """
+    for job_dir in folder_dir.iterdir():
+        if (
+            not job_dir.is_dir()
+            or job_dir.name in exclude
+            or job_dir.name.startswith(".")
+        ):
+            continue
+        if not (job_dir / "job_params.json").exists():
+            continue
+        p = load_params(job_dir)
+        if p is None:
+            continue
+        so = p.get("sort_order")
+        if so is not None and so > after:
+            p["sort_order"] = so + 1
+            save_params(job_dir, p)
+    return after + 1
+
+
+def reopen_slot_if_colliding(job_dir: Path, data: dict) -> None:
+    """Un-skipping a job can collide with a sibling holding the same sort_order —
+    skipping leaves ``sort_order`` untouched (see ``apply_route_order``), so a
+    reorder while the job was skipped may have handed its old slot to someone
+    else. If that happened, keep the sibling's slot and re-open the one right
+    after it for *data* (shifting later siblings), via the same primitive
+    clone/split/merge use."""
+    so = data.get("sort_order")
+    if so is None:
+        return
+    parent = job_dir.parent
+    for sib_dir in parent.iterdir():
+        if not sib_dir.is_dir() or sib_dir == job_dir or sib_dir.name.startswith("."):
+            continue
+        if not (sib_dir / "job_params.json").exists():
+            continue
+        sib = load_params(sib_dir)
+        if sib is not None and sib.get("sort_order") == so:
+            data["sort_order"] = open_sort_order_slot(
+                parent, so, exclude={job_dir.name}
+            )
+            return
+
+
 def safe_path_segment(seg: str) -> str:
     """Validate one untrusted path segment (a folder or job name).
 
@@ -328,6 +545,18 @@ def safe_path_segment(seg: str) -> str:
     if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
         raise UnsafePathError(f"unsafe path segment: {seg!r}")
     return seg
+
+
+def safe_folder_name(name: str) -> str:
+    """Validate a group-folder name: a safe path segment with no leading dot.
+
+    Dot-directories are invisible to the job scanner, so a dot-named folder
+    would swallow its jobs. Raises :class:`UnsafePathError` when invalid.
+    """
+    safe_path_segment(name)
+    if name.startswith("."):
+        raise UnsafePathError(f"unsafe folder name: {name!r}")
+    return name
 
 
 # A route-rename prefix is ``YYYYMMDD-NN-`` (2+ index digits). Mirrors the old
@@ -919,3 +1148,76 @@ def refresh_status(manifest: dict, cache_config, current_pipeline_version: int) 
         "reasons": reasons,
         "missing_tiles": check_cache_staleness(manifest, cache_config),
     }
+
+
+def scan_stale_jobs(
+    output_dir: Path,
+    cache_config,
+    current_pipeline_version: int,
+    folder: str | None = None,
+) -> list[dict]:
+    """List exported jobs that :func:`refresh_status` flags for recompute.
+
+    Skips untouched batch skeletons (nothing built yet) and jobs without a
+    manifest. Returns ``[{path, name, folder, reasons, missing_tiles}]`` —
+    the one staleness scan shared by the web endpoint, the CLI ``refresh``
+    command, and the MCP ``scan_stale`` tool.
+    """
+    stale: list[dict] = []
+    for group in scan_jobs(output_dir):
+        if folder is not None and group["name"] != folder:
+            continue
+        for card in group["jobs"]:
+            if card.get("untouched"):
+                continue
+            _, _, job_dir = resolve_job_dir(output_dir, card["path"])
+            manifest_path = job_dir / "manifest.json"
+            if not manifest_path.exists():
+                continue
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            status = refresh_status(manifest, cache_config, current_pipeline_version)
+            if status["needs_refresh"]:
+                stale.append(
+                    {
+                        "path": card["path"],
+                        "name": card["name"],
+                        "folder": card["folder"],
+                        "reasons": status["reasons"],
+                        "missing_tiles": status["missing_tiles"],
+                    }
+                )
+    return stale
+
+
+def job_centroids(
+    output_dir: Path,
+    folder: str | None = None,
+    paths: list[str] | None = None,
+) -> list[tuple[float, float]]:
+    """(lat, lon) centroids of job polygons — an explicit *paths* list, or a
+    folder's jobs (``folder=None`` = every job). Jobs without geometry are
+    skipped. Shared by the forecast/RTK/MGRS centroid resolution in the web
+    router, CLI, and MCP.
+    """
+    from shapely.geometry import shape
+
+    if paths:
+        job_dirs = [resolve_job_dir(output_dir, p)[2] for p in paths]
+    else:
+        job_dirs = []
+        for group in scan_jobs(output_dir):
+            if folder is not None and group["name"] != folder:
+                continue
+            for card in group["jobs"]:
+                job_dirs.append(resolve_job_dir(output_dir, card["path"])[2])
+
+    centroids: list[tuple[float, float]] = []
+    for jd in job_dirs:
+        geom = best_polygon(jd)
+        if geom:
+            c = shape(geom).centroid
+            centroids.append((c.y, c.x))
+    return centroids

@@ -3,6 +3,7 @@
 import { st } from '../core/state.js';
 import { jobApiUrl } from '../core/utils.js';
 import { apiGet, apiPost, apiDelete } from '../core/api.js';
+import { watchProgress } from '../core/sse.js';
 import { showError } from '../editor/form-controls.js';
 import { loadJobsList, _jobsCache } from './jobs-panel.js';
 import { _selectedJobs, _selectedMeta, clearSelection, openMergeModal } from './multi-select.js';
@@ -83,13 +84,12 @@ function _ppHide() {
 // Stream a report job's SSE progress into the overlay, then download the PDF.
 function _streamReport(jobId, fileName) {
   return new Promise(function(resolve, reject) {
-    var es = new EventSource('/api/report/progress/' + jobId);
-    es.onmessage = async function(ev) {
-      var d; try { d = JSON.parse(ev.data); } catch { return; }
-      if (d.stage === 'keepalive') return;
-      if (d.stage === 'error') { es.close(); reject(new Error(d.msg || 'generation error')); return; }
-      if (d.stage === 'done') {
-        es.close(); _ppSet(100, 'Downloading');
+    watchProgress('/api/report/progress/' + jobId, {
+      onProgress: function(d) {
+        if (typeof d.pct === 'number') _ppSet(d.pct, d.msg || '');
+      },
+      onDone: async function() {
+        _ppSet(100, 'Downloading');
         try {
           var r = await fetch('/api/report/result/' + jobId);
           if (!r.ok) { reject(new Error('result HTTP ' + r.status)); return; }
@@ -100,11 +100,9 @@ function _streamReport(jobId, fileName) {
           URL.revokeObjectURL(url);
           resolve();
         } catch (e) { reject(e); }
-        return;
-      }
-      if (typeof d.pct === 'number') _ppSet(d.pct, d.msg || '');
-    };
-    es.onerror = function() { es.close(); reject(new Error('progress stream lost')); };
+      },
+      onError: function(msg) { reject(new Error(msg || 'generation error')); },
+    });
   });
 }
 
