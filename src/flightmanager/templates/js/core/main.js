@@ -28,6 +28,7 @@ import { bulkMove, bulkDelete, exportKml, exportPdf, openGoogleMaps,
          unifiedMerge, unifiedBulkMove, unifiedBulkDelete, unifiedClearSel } from '../jobs/bulk-ops.js';
 import { openBatchDialog, closeBatchDialog, setBatchType, submitBatch } from '../jobs/batch-modal.js';
 import { routeAngleAuto, routeAngleStep, speedAuto, speedStep } from '../editor/route-planner.js';
+import { autoHeight } from '../editor/auto-height.js';
 import { onStatModeChange, _mvStatJobClick } from '../forecast/stat-view.js';
 import { _rtkStationClick, _rtkStationHover } from '../forecast/rtk-stations.js';
 import { _initEventStream, showExtModifiedNotice, hideExtModifiedNotice, reloadCurrentJob } from './event-stream.js';
@@ -101,6 +102,9 @@ Object.assign(window, {
 
   // route-planner
   routeAngleAuto, routeAngleStep, speedAuto, speedStep,
+
+  // auto-height
+  autoHeight,
 
   // stat-view
   onStatModeChange, _mvStatJobClick,

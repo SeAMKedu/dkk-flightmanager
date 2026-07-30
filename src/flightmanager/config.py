@@ -188,6 +188,15 @@ class HomeSafetyConfig(BaseModel):
     vlos_range_m: float = Field(default=300.0, gt=0)
     offset_enabled: bool = True
     max_area_loss_pct: float = Field(default=30.0, ge=0, le=100)
+    # Coverage-loss budget for the editor's Auto height button: the highest
+    # height whose keep-out loss stays at or below this.  Deliberately NOT
+    # max_area_loss_pct -- that is the *review* threshold (loss above it flags
+    # the job needs_review), so using it as the target would make Auto hand back
+    # a height that trips the job's own safety gate.  This is a "how much of the
+    # field am I willing to give up for a faster flight" knob; measured on a
+    # field with houses along one edge, 30 % gave 63 m (losing 29.7 % of the
+    # field) whereas 5-10 % gave 35-43 m, matching what the pilot picks by hand.
+    auto_height_budget_pct: float = Field(default=10.0, ge=0, le=100)
 
     @property
     def resolved_include_buffer_m(self) -> float:

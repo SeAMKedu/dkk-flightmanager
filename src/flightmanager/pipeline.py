@@ -348,6 +348,92 @@ def export_job(  # noqa: C901
 # ---------------------------------------------------------------------------
 
 
+def solve_auto_height(
+    config: AppConfig,
+    *,
+    parcel_ids: list[str] | None = None,
+    property_ids: list[str] | None = None,
+    bbox_3067: tuple[float, float, float, float] | None = None,
+    custom_polygon_4326: Any | None = None,
+    min_height_m: int = 20,
+    max_height_m: int = 120,
+    budget_pct: float | None = None,
+    refresh: bool = False,
+) -> dict:
+    """Highest flight height whose keep-out coverage loss stays within budget.
+
+    Fetches the survey inputs **once**, then re-runs only the geometry stage per
+    candidate height.  Each probe goes through the same ``_build_survey_geometry``
+    the preview uses, so the reported ``area_lost_pct`` is exactly the number the
+    user sees afterwards rather than a parallel approximation.
+
+    Height enters the geometry solely through the A2 1:1 keep-out radius, which
+    is derived here the one supported way -- set the GSD that corresponds to the
+    candidate height, then let ``AppConfig.resolve_home_buffer_m()`` apply the
+    rule (including its 30 m floor).  In A3 that resolve is height-independent,
+    so the loss curve is flat and the search simply returns ``max_height_m``.
+
+    See :mod:`flightmanager.geo.auto_height` for why this is a budget search and
+    not an optimum.
+    """
+    from flightmanager.geo.auto_height import solve_max_height
+
+    api_key = _require_api_key()
+    drone = config.active_drone()
+    budget = (
+        budget_pct
+        if budget_pct is not None
+        else config.home_safety.auto_height_budget_pct
+    )
+
+    inp = _fetch_survey_inputs(
+        parcel_ids=parcel_ids,
+        bbox_3067=bbox_3067,
+        property_ids=property_ids,
+        custom_polygon_4326=custom_polygon_4326,
+        api_key=api_key,
+        config=config,
+        refresh=refresh,
+        progress_cb=None,
+    )
+
+    def loss_at(height_m: int) -> float:
+        probe_cfg = config.model_copy(deep=True)
+        probe_cfg.flight.target_gsd_cm = drone.gsd_from_height(float(height_m))
+        probe_cfg.home_safety.home_buffer_m = probe_cfg.resolve_home_buffer_m()
+        geom = _build_survey_geometry(inp, probe_cfg, custom_polygon_4326)
+        return geom.area_lost_pct
+
+    sol = solve_max_height(loss_at, lo=min_height_m, hi=max_height_m, budget_pct=budget)
+    log.info(
+        "Auto height: %d m (%.1f%% lost, budget %.0f%%, %d probes)",
+        sol.height_m,
+        sol.area_lost_pct,
+        sol.budget_pct,
+        len(sol.samples),
+    )
+    return {
+        "height_m": sol.height_m,
+        "area_lost_pct": round(sol.area_lost_pct, 2),
+        "budget_pct": sol.budget_pct,
+        "budget_met": sol.budget_met,
+        "gsd_cm": round(drone.gsd_from_height(float(sol.height_m)), 2),
+        "subcategory": config.home_safety.operating_subcategory,
+        "keepout_m": round(
+            max(
+                config.home_safety.home_buffer_m
+                if config.home_safety.operating_subcategory != "A2"
+                else max(30.0, float(sol.height_m)),
+                0.0,
+            ),
+            1,
+        ),
+        "samples": [
+            {"height_m": h, "area_lost_pct": round(v, 2)} for h, v in sol.samples
+        ],
+    }
+
+
 def analyse_survey(  # noqa: C901
     config: AppConfig,
     *,

@@ -72,6 +72,9 @@ export function onPreviewDone(payload) {
     console.error('[onPreviewDone]', e);
     showError('Render error: ' + e.message);
   }
+  // Auto height depends on the geometry + buildings, so it re-solves once the
+  // preview that produced them has landed (no-op unless the Auto pill is on).
+  import('../editor/auto-height.js').then(function(m){ m.onPreviewSettled(); });
 }
 
 // Convert a GeoJSON geometry (Polygon or MultiPolygon) to an array of L.polygon layers.

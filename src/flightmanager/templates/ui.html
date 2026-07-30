@@ -153,8 +153,12 @@
         <label>Drone</label>
         <select id="dsel"></select>
         <label>Height (m AGL)</label>
-        <input type="number" id="hgt" min="20" max="120" step="1" value="60">
-        <div class="gsd-row">GSD: <span id="gsdv">—</span> cm/px</div>
+        <div class="simp-row">
+          <button class="simp-pill" id="hgt-auto-btn" onclick="autoHeight()"
+                  title="Highest height whose keep-out coverage loss stays within budget">Auto</button>
+          <input type="number" id="hgt" min="20" max="120" step="1" value="60" style="flex:1;min-width:0">
+        </div>
+        <div class="gsd-row">GSD: <span id="gsdv">—</span> cm/px<span id="hgt-auto-note"></span></div>
         <label>Warning radius (m) <span id="warn-radius-hint" style="font-weight:400;color:#94a3b8;cursor:default" title="3× flight height">3:1</span></label>
         <input type="number" id="warn-radius" min="0" max="2000" step="10" value="180">
         <label>Route angle (°)</label>

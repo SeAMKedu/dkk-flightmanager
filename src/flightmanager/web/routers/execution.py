@@ -6,6 +6,7 @@ Shared mutable state (executor, job queue, etc.) lives in _server_state.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,6 +70,20 @@ class RouteEstimateRequest(BaseModel):
     adv_slope_f: float | None = None
     adv_min_dip_m: float | None = None
     session_id: str | None = None  # client session — reads its own preview obstacles
+
+
+class AutoHeightRequest(PreviewRequest):
+    """Same survey inputs as a preview; the height fields are the search range.
+
+    Inherits PreviewRequest so _prepare_config applies the identical drone /
+    subcategory / offset / simplify / keepout overrides — the probe geometry has
+    to match the preview's, or the reported loss would not be the loss the user
+    then sees.  `height_m` is inherited but unused: the search sweeps it.
+    """
+
+    min_height_m: int = 20
+    max_height_m: int = 120  # EU open-category ceiling
+    budget_pct: float | None = None  # default: home_safety.max_area_loss_pct
 
 
 class ExportRequest(PreviewRequest):
@@ -425,6 +440,43 @@ def _load_preview_obstacles(preview: dict | None, reproject_to_3067):
             pass
 
     return buildings, power_lines
+
+
+@router.post("/api/auto_height")
+async def auto_height(req: AutoHeightRequest):
+    """Highest height whose keep-out coverage loss stays within budget.
+
+    Synchronous (no SSE): the inputs are fetched once from the tile cache and
+    each of the ~7 binary-search probes only re-runs the geometry stage.
+    """
+    from shapely.geometry import shape as _shape
+    from flightmanager.pipeline import solve_auto_height
+    from flightmanager.geo.parcels import ParcelNotFoundError
+    from flightmanager.geo.properties import PropertyNotFoundError
+
+    cfg = _prepare_config(req)
+    custom_poly_geom = _shape(req.custom_polygon) if req.custom_polygon else None
+    if not (req.parcel_ids or req.property_ids or custom_poly_geom):
+        raise HTTPException(
+            400, detail="no survey area: give parcel/property IDs or a polygon"
+        )
+
+    try:
+        return await asyncio.to_thread(
+            solve_auto_height,
+            cfg,
+            parcel_ids=req.parcel_ids or None,
+            property_ids=req.property_ids or None,
+            custom_polygon_4326=custom_poly_geom,
+            min_height_m=req.min_height_m,
+            max_height_m=req.max_height_m,
+            budget_pct=req.budget_pct,
+        )
+    except (ValueError, ParcelNotFoundError, PropertyNotFoundError) as e:
+        # Bad input (unknown parcel/property id, empty range), not a server
+        # fault — this endpoint is synchronous, so it has to say so itself
+        # rather than let a 500 reach the Auto button.
+        raise HTTPException(400, detail=str(e)) from e
 
 
 @router.post("/api/route_estimate")

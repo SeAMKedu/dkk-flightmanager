@@ -453,7 +453,12 @@ function _autoSpeedMs() {
   return trigger_m / d.min_capture_interval_s;
 }
 
-function _renderSpeedControl() {
+// Exported because the auto speed is derived from height and drone: whoever
+// changes those has to re-render it. form-controls.updateGsd() is the caller
+// (it used to hold an empty local stub of the same name, so the displayed auto
+// speed never tracked the height field), and main.init() calls it once the
+// drone list has loaded — before that _autoSpeedMs() has no drone and renders '—'.
+export function renderSpeedControl() {
   var isAuto = (st._speedMsOverride === null);
   document.getElementById('speed-auto-btn').classList.toggle('active', isAuto);
   var val = isAuto ? _autoSpeedMs() : st._speedMsOverride;
@@ -462,7 +467,7 @@ function _renderSpeedControl() {
 
 export function speedAuto() {
   st._speedMsOverride = null;
-  _renderSpeedControl();
+  renderSpeedControl();
   markDirty();
   _scheduleAccurateEstimate();
 }
@@ -470,14 +475,14 @@ export function speedAuto() {
 export function speedStep(dir) {
   var cur = st._speedMsOverride !== null ? st._speedMsOverride : (_autoSpeedMs() || 4.0);
   st._speedMsOverride = Math.max(0.1, Math.round((cur + dir * 0.1) * 10) / 10);
-  _renderSpeedControl();
+  renderSpeedControl();
   markDirty();
   _scheduleAccurateEstimate();
 }
 
 export function setSpeedSilent(v) {
   st._speedMsOverride = (v != null) ? v : null;
-  _renderSpeedControl();
+  renderSpeedControl();
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
@@ -538,5 +543,5 @@ export function setSpeedSilent(v) {
     });
   });
 
-  _renderSpeedControl();
+  renderSpeedControl();
 }());

@@ -11,7 +11,9 @@ import { renderStatus } from '../panels/status-panel.js';
 import { startPreview } from './preview-runner.js';
 import { closeMapView, getMvMode } from '../map/map-view.js';
 import { hideExtModifiedNotice } from '../core/event-stream.js';
-import { setSpeedSilent, setRouteAngleSilent, _clearRouteLayer, updateRouteStats } from './route-planner.js';
+import { setSpeedSilent, setRouteAngleSilent, _clearRouteLayer, updateRouteStats,
+         renderSpeedControl } from './route-planner.js';
+import { setAutoHeightSilent } from './auto-height.js';
 import { hideStaleNotice, _setColorPicker, clearActiveJob } from '../jobs/job-ops.js';
 import { cancelEdit } from './polygon-edit.js';
 
@@ -42,7 +44,8 @@ export function updateGsd() {
   var el = document.getElementById('gsdv');
   if (!d || isNaN(h)) { el.textContent = '—'; return; }
   el.textContent = (h * d.pixel_pitch_um / (d.focal_length_mm * 10)).toFixed(2);
-  if (st._speedMsOverride === null) _renderSpeedControl();
+  // Auto speed is derived from the height, so it has to re-render with it.
+  if (st._speedMsOverride === null) renderSpeedControl();
 }
 
 // Module-local state with getter/setter exports for cross-module access
@@ -130,14 +133,6 @@ export function getSimplify() {
   return _simpAuto ? 'auto' : String(_simpSteps[_simpIdx]);
 }
 _simpRender();
-
-// Speed control render — called from updateGsd
-function _renderSpeedControl() {
-  // Delegate to route-planner when auto mode; no-op until route-planner is loaded.
-  // route-planner exports setSpeedSilent; _renderSpeedControl is internal to route-planner.
-  // We only need to trigger the display update from here in GSD context.
-  // The route-planner handles its own render on speed changes.
-}
 
 // ── Polygon state helpers ─────────────────────────────────────────────────────
 // Clear the custom polygon only when the polygon was established WITH IDs present.
@@ -232,6 +227,7 @@ export function _doNewJob() {
   document.getElementById('offset').value = 0;
   setSpeedSilent(null);
   setRouteAngleSilent(null);
+  setAutoHeightSilent(false);
   st._routeAngleAuto = null;
   _clearRouteLayer();
   updateRouteStats(null);
