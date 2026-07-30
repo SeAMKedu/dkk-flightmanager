@@ -3,6 +3,8 @@
 import { map } from '../map/map-init.js';
 import { markDirty } from '../core/dirty-tracking.js';
 import { st } from '../core/state.js';
+// Circular — only called at runtime (from the dragend handler):
+import { updateRouteOverlay } from './route-planner.js';
 
 // Shared takeoff state lives in st.takeoff: auto ([lng,lat] suggested by server),
 // pt ([lng,lat] current, auto or user-dragged), userMoved (true once dragged),
@@ -73,6 +75,11 @@ export function _renderTakeoffMarker(lngLat) {
     st.takeoff.pt = [ll.lng, ll.lat];
     _hideVlos();
     markDirty();
+    // The home transit legs and the flight-time estimate are measured from the
+    // takeoff, so moving it invalidates both. Nothing subscribes to st.takeoff,
+    // so without this the route and the stats stay stale until some unrelated
+    // change happens to trigger the next preview.
+    updateRouteOverlay();
   });
   if (row) row.style.display = '';
   document.getElementById('takeoff-recalc-btn').disabled = false;
