@@ -11,7 +11,7 @@ import { closeCardMenu } from './card-menu.js';
 import { openDeleteModal, openMoveModal } from '../panels/modal-utils.js';
 import { clearActiveJob } from './job-ops.js';
 // Circular — only called at runtime:
-import { getMvMode, mvMerge, mvBulkMove, mvBulkDelete, mvClearSel } from '../map/map-view.js';
+import { getMvMode, mvMerge, mvBulkMove, mvBulkDelete } from '../map/map-view.js';
 import { setForecastBarPdf } from '../forecast/forecast-bar.js';
 import { launchSiteNavPoints, launchSitePoints } from '../forecast/launch-sites.js';
 
@@ -36,7 +36,7 @@ async function _bulkMoveToFolder(toFolder, metas) {
 }
 
 async function _loadSelectedJobs() {
-  var paths = getMvMode() ? Array.from(st.mv.selected) : Array.from(_selectedJobs);
+  var paths = Array.from(_selectedJobs);  // one selection for list + map
   if (!paths.length) return null;
   // route_index is a list-shaped/computed field (job_store.attach_route_index),
   // not part of a single job's job_params.json — read it from the jobs cache.
@@ -192,7 +192,7 @@ export async function exportRoute() {
   var modal = document.getElementById('export-route-modal');
   var desc  = document.getElementById('export-route-desc');
   var err   = document.getElementById('export-route-error');
-  var n = (getMvMode() ? st.mv.selected : _selectedJobs).size;
+  var n = _selectedJobs.size;
   if (!n) { showError('Select one or more jobs to export.'); return; }
   desc.textContent = 'Copies .kmz and homes KML for the ' + n + ' selected route job'
     + (n !== 1 ? 's' : '') + ' to a folder on disk.';
@@ -312,4 +312,4 @@ export function bulkDelete() {
 export function unifiedMerge()      { if (getMvMode()) { mvMerge(); }       else { openMergeModal(); } }
 export function unifiedBulkMove()   { if (getMvMode()) { mvBulkMove(); }    else { bulkMove(); } }
 export function unifiedBulkDelete() { if (getMvMode()) { mvBulkDelete(); }  else { bulkDelete(); } }
-export function unifiedClearSel()   { if (getMvMode()) { mvClearSel(); }    else { clearSelection(); } }
+export function unifiedClearSel()   { clearSelection(); }  // one selection either way

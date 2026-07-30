@@ -18,7 +18,7 @@ import { drawLaunchSites, clearLaunchSites } from '../forecast/launch-sites.js';
 // Circular — only called at runtime:
 import { saveEdit } from '../editor/polygon-edit.js';
 import { openJob as _openJobFn } from '../jobs/job-ops.js';
-import { _selectedJobs, _selectedMeta, _updateSelBar, openMergeModal } from '../jobs/multi-select.js';
+import { _updateSelBar, toggleJobSelection, clearSelection, openMergeModal } from '../jobs/multi-select.js';
 import { autoSortFolder } from '../jobs/drag-reorder.js';
 
 // Map-view mode lives solely in st._mvMode now (single source of truth, read by
@@ -72,9 +72,10 @@ export function openMapView(folderFilter) {
     btn.classList.toggle('active', btn.dataset.folder === (folderFilter || ''));
   });
 
-  if (folderChanged) {
-    st.mv.selected.clear();
-  }
+  // Switching to a different folder's map drops the selection (it belonged to
+  // the folder we just left). Opening the map on the folder we were already
+  // listing keeps it, so a list selection carries onto the map.
+  if (folderChanged) clearSelection();
   _mvUpdateSelBar();
 
   if (!_comingFromEditor) _mvRouteVisible = true;
@@ -98,13 +99,9 @@ export function closeMapView() {
   _mvHideDim();
   clearLaunchSites(map);
   clearArrowLayer();
-  st.mv.selected.forEach(function(path) {
-    var card = document.querySelector('.jcard[data-path="' + CSS.escape(path) + '"]');
-    if (card) card.classList.remove('selected');
-  });
-  st.mv.selected.clear();
-  _mvUpdateSelBar();
-  _updateSelBar(); // re-show list-mode toast if jobs were selected in the panel
+  // The selection survives leaving the map — it is the same selection the job
+  // list shows. Only the action pill needs re-rendering in list mode.
+  _updateSelBar();
 
   document.getElementById('sb').classList.remove('mv-hidden');
   document.getElementById('legend').classList.remove('mv-hidden');
@@ -188,20 +185,14 @@ function _mvApplyFilter(folderFilter, skipFit) {
     map.fitBounds(combined, {padding: [40, 40]});
   }
   _mvDrawRoute();
-  // Re-apply selection visuals after layer rebuild
-  var stale = [];
+  // Re-apply selection visuals after the layer rebuild. Selected jobs outside
+  // this folder simply have no layer here — they stay selected (the selection is
+  // app-wide, not per-folder); loadJobsList() is what prunes deleted paths.
   st.mv.selected.forEach(function(path) {
-    var item = st.mv.layers.find(function(i){ return i.path === path; });
-    if (!item) { stale.push(path); return; }
-    item.layer.setStyle({weight: 4, opacity: 1, color: '#f59e0b', fillColor: '#f59e0b'});
+    mvSetSelStyle(path, true);
     var card = document.querySelector('.jcard[data-path="' + CSS.escape(path) + '"]');
-    if (card) {
-      card.classList.add('selected');
-      var chk = card.querySelector('.jcard-chk');
-      if (chk) chk.checked = true;
-    }
+    if (card) card.classList.add('selected');
   });
-  stale.forEach(function(p){ st.mv.selected.delete(p); });
   showBatteryTimeline(_mvAllFeatures, st.mv.selected, st.mv.currentFolder);
   showForecastBar(st.mv.currentFolder);
   // Prefetch RTK base stations (folder-keyed, cache-first server-side) so the
@@ -455,27 +446,39 @@ function _mvHideDim() {
   if (_mvDimLayer) { map.removeLayer(_mvDimLayer); _mvDimLayer = null; }
 }
 
+// Paint one job's polygon as selected / unselected. This is the map half of
+// multi-select.js's selection painter — it never touches the selection Set, so
+// list clicks and map clicks reach the same highlight through one code path.
+export function mvSetSelStyle(path, selected) {
+  var item = st.mv.layers.find(function(i){ return i.path === path; });
+  if (!item) return;
+  if (selected) {
+    item.layer.setStyle({weight: 4, opacity: 1, color: '#f59e0b', fillColor: '#f59e0b'});
+  } else {
+    var c = getMvStatColor(item.feature.properties);
+    item.layer.setStyle({weight: 2.5, opacity: 1, color: c, fillColor: c});
+    if (item.feature.properties.skipped) item.layer.setStyle({opacity: 0.35, fillOpacity: 0.07});
+  }
+}
+
+// Meta the bulk actions need (name/folder/untouched) for a job selected by
+// clicking its polygon — the map's equivalent of a job card.
+function _mvMeta(item) {
+  var p = item.feature.properties;
+  return {path: p.path, name: p.name, folder: p.folder, untouched: p.untouched,
+          takeoff_point_4326: p.takeoff_point_4326, skipped: p.skipped};
+}
+
+// Clicking a polygon toggles it (additive picking is the natural map gesture),
+// writing through the shared selection so the job card highlights too.
 export function _mvToggleSel(path) {
   var item = st.mv.layers.find(function(i){ return i.path === path; });
   if (!item) return;
-  var card = document.querySelector('.jcard[data-path="' + CSS.escape(path) + '"]');
-  var chk = card && card.querySelector('.jcard-chk');
-  if (st.mv.selected.has(path)) {
-    st.mv.selected.delete(path);
-    var origColor = getMvStatColor(item.feature.properties);
-    item.layer.setStyle({weight: 2.5, opacity: 1, color: origColor, fillColor: origColor});
-    if (card) card.classList.remove('selected');
-    if (chk) chk.checked = false;
-  } else {
-    st.mv.selected.add(path);
-    item.layer.setStyle({weight: 4, opacity: 1, color: '#f59e0b', fillColor: '#f59e0b'});
-    if (card) {
-      card.classList.add('selected');
-      if (st.mv.selected.size === 1) card.scrollIntoView({block: 'nearest', behavior: 'smooth'});
-    }
-    if (chk) chk.checked = true;
+  toggleJobSelection(_mvMeta(item), !st.mv.selected.has(path));
+  if (st.mv.selected.size === 1 && st.mv.selected.has(path)) {
+    var card = document.querySelector('.jcard[data-path="' + CSS.escape(path) + '"]');
+    if (card) card.scrollIntoView({block: 'nearest', behavior: 'smooth'});
   }
-  _mvUpdateSelBar();
 }
 
 // Select every given job path that isn't already selected (used by launch-site
@@ -512,22 +515,9 @@ export function mvFitPaths(paths, maxZoom) {
   if (combined) map.fitBounds(combined, {padding: [60, 60], maxZoom: maxZoom != null ? maxZoom : 17});
 }
 
-export function mvClearSel() {
-  st.mv.selected.forEach(function(path) {
-    var item = st.mv.layers.find(function(i){ return i.path === path; });
-    if (item) { var c = getMvStatColor(item.feature.properties); item.layer.setStyle({weight: 2.5, opacity: 1, color: c, fillColor: c}); }
-    var card = document.querySelector('.jcard[data-path="' + CSS.escape(path) + '"]');
-    if (card) {
-      card.classList.remove('selected');
-      var chk = card.querySelector('.jcard-chk');
-      if (chk) chk.checked = false;
-    }
-  });
-  st.mv.selected.clear();
-  _mvUpdateSelBar();
-}
+export function mvClearSel() { clearSelection(); }
 
-function _mvUpdateSelBar() {
+export function _mvUpdateSelBar() {
   var n = st.mv.selected.size;
   document.getElementById('mv-actions').classList.toggle('visible', st._mvMode && n > 0);
   setForecastBarShifted(st._mvMode && n > 0);
@@ -543,16 +533,8 @@ function _mvUpdateSelBar() {
 }
 
 export function mvMerge() {
-  _selectedJobs.clear(); _selectedMeta.clear();
-  st.mv.selected.forEach(function(path) {
-    var item = st.mv.layers.find(function(i){ return i.path === path; });
-    if (item) {
-      var p = item.feature.properties;
-      _selectedJobs.add(path);
-      _selectedMeta.set(path, {path: path, name: p.name, folder: p.folder, untouched: p.untouched});
-    }
-  });
-  _updateSelBar();
+  // The selection is already the shared one (polygon clicks store the same meta
+  // a job card would), so merging from the map is just: leave the map, ask.
   closeMapView();
   openMergeModal();
 }

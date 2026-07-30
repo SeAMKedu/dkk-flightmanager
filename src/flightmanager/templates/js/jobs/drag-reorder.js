@@ -8,25 +8,35 @@ import { loadJobsList } from './jobs-panel.js';
 import { _mvRefreshRouteData, getMvMode } from '../map/map-view.js';
 
 export async function _finishDrop(group, folderKey, targetPath, pos) {
+  // The drag payload is the whole selection (restricted to this folder's
+  // routable jobs by jobs-panel's dragstart), so one drop moves N jobs as a
+  // contiguous block.
+  var dragPaths = st.drag.paths || (st.drag.path ? [st.drag.path] : []);
+  if (!dragPaths.length) return;
+  var dragged = new Set(dragPaths);
+  if (targetPath && dragged.has(targetPath)) return;  // dropped on itself
+
   var readyJobs = (group.jobs || []).filter(function(j){ return j.takeoff_point_4326 && !j.skipped; });
-  var dragPath = st.drag.path;
 
-  // Only already-routed jobs participate in reordering, except the dragged job
-  // itself: dragging an unrouted job into the route is the explicit gesture
-  // that routes it (at the drop position). Other unrouted jobs stay unrouted —
-  // otherwise any drag would silently assign every unrouted job an index from
-  // its arbitrary saved-at list position.
-  var routedJobs = readyJobs.filter(function(j){ return j.sort_order != null || j.path === dragPath; });
-  var paths = routedJobs.map(function(j){ return j.path; });
+  // Only already-routed jobs participate in reordering, except the dragged ones:
+  // dragging an unrouted job into the route is the explicit gesture that routes
+  // it (at the drop position). Other unrouted jobs stay unrouted — otherwise any
+  // drag would silently assign every unrouted job an index from its arbitrary
+  // saved-at list position.
+  var routedJobs = readyJobs.filter(function(j){ return j.sort_order != null || dragged.has(j.path); });
+  var ordered = routedJobs.map(function(j){ return j.path; });
 
+  // Lift the dragged block out (keeping its relative order), then splice it back
+  // in at the drop point. No target = dropped on the folder body → route end.
+  var moving = ordered.filter(function(p){ return dragged.has(p); });
+  var paths  = ordered.filter(function(p){ return !dragged.has(p); });
+  var at = paths.length;
   if (targetPath) {
-    var fromIdx = paths.indexOf(dragPath);
-    var toIdx = paths.indexOf(targetPath);
-    if (fromIdx === -1 || toIdx === -1) return;
-    paths.splice(fromIdx, 1);
-    toIdx = paths.indexOf(targetPath);
-    paths.splice(pos === 'before' ? toIdx : toIdx + 1, 0, dragPath);
+    at = paths.indexOf(targetPath);
+    if (at === -1) return;
+    if (pos !== 'before') at += 1;
   }
+  paths.splice.apply(paths, [at, 0].concat(moving));
 
   try {
     await apiPost('/api/jobs/reorder', {paths: paths});

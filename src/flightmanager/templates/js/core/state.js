@@ -34,8 +34,9 @@ export const st = createStore({
   // Takeoff / landing spot (owned by takeoff.js; Leaflet handles stay local there)
   takeoff: { auto: null, pt: null, userMoved: false, vlosRange: 300 },
 
-  // Drag-reorder of job cards (owned by jobs-panel.js)
-  drag: { path: null, folder: null },
+  // Drag-reorder of job cards (owned by jobs-panel.js). `paths` is the dragged
+  // block (the selection, folder-restricted); `path` is the card actually grabbed.
+  drag: { path: null, paths: null, folder: null },
 
   // Map-view stat panel mode (owned by stat-view.js; persisted to localStorage)
   stat: { mode: localStorage.getItem('mv-stat-mode') || 'normal' },

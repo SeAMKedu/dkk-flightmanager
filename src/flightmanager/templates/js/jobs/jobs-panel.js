@@ -5,7 +5,8 @@ import { escHtml } from '../core/utils.js';
 import { apiGet, apiPost } from '../core/api.js';
 import { showError, updateFolderHint } from '../editor/form-controls.js';
 // Circular — only called at runtime:
-import { toggleJobSelection, _updateSelBar, _selectedJobs, _selectedMeta } from './multi-select.js';
+import { toggleJobSelection, selectOnly, selectRange, selectJobs, clearSelection,
+         refreshSelection, _selectedJobs } from './multi-select.js';
 import { toggleCardMenu } from './card-menu.js';
 import { openJob } from './job-ops.js';
 
@@ -31,6 +32,25 @@ function _jpStickyRefresh() {
 }
 document.getElementById('jp-list').addEventListener('scroll', _jpStickyRefresh);
 
+// Click the empty space below/between the cards to drop the selection — the
+// file-manager gesture. Folder headers keep their own open/close click.
+document.getElementById('jp-list').addEventListener('click', function(e) {
+  if (e.target.closest('.jcard') || e.target.closest('.jfolder-hdr')) return;
+  clearSelection();
+});
+
+// Ordered job data for the cards currently on screen — what shift-click ranges
+// over. Cards inside a collapsed folder are still in the DOM but have no
+// offsetParent, so they drop out.
+export function visibleJobs() {
+  var byPath = new Map();
+  _jobsCache.forEach(function(j){ byPath.set(j.path, j); });
+  return Array.from(document.querySelectorAll('#jp-list .jcard'))
+    .filter(function(c){ return c.offsetParent !== null; })
+    .map(function(c){ return byPath.get(c.dataset.path); })
+    .filter(Boolean);
+}
+
 export function setJpOpen(open) {
   _jpOpen = open;
   localStorage.setItem('jp-open', open ? 'true' : 'false');
@@ -51,13 +71,15 @@ export async function loadJobsList() {
     _jobsGroups = data.groups || [];
     _jobsCache = [];
     _jobsGroups.forEach(function(g){ _jobsCache = _jobsCache.concat(g.jobs || []); });
-    var validPaths = new Set(_jobsCache.map(function(j){return j.path;}));
-    _selectedJobs.forEach(function(p){ if (!validPaths.has(p)) { _selectedJobs.delete(p); _selectedMeta.delete(p); } });
-    _updateSelBar();
     if (_jobsCache.length > 0 && localStorage.getItem('jp-open') === null) {
       setJpOpen(true);
     }
     renderJobsList(_jobsGroups);
+    // Cards were rebuilt: restore the highlight, refresh each selected job's
+    // stored meta from the new card data, and drop paths that no longer exist.
+    var byPath = new Map();
+    _jobsCache.forEach(function(j){ byPath.set(j.path, j); });
+    refreshSelection(byPath);
   } catch(e) { console.error('[loadJobsList]', e); }
 }
 
@@ -114,9 +136,8 @@ function buildFolderSection(group) {
     e.stopPropagation();
     var folderJobs = group.jobs || [];
     var allSelected = folderJobs.length > 0 && folderJobs.every(function(j){ return _selectedJobs.has(j.path); });
-    folderJobs.forEach(function(j){ toggleJobSelection(j, !allSelected); });
-    var chks = jobs.querySelectorAll('.jcard-chk');
-    chks.forEach(function(chk){ chk.checked = !allSelected; });
+    if (allSelected) folderJobs.forEach(function(j){ toggleJobSelection(j, false); });
+    else selectJobs(folderJobs);
   });
 
   hdr.addEventListener('click', function(e) {
@@ -138,9 +159,11 @@ function buildFolderSection(group) {
   }
 
   jobs.addEventListener('dragover', function(e) { e.preventDefault(); });
+  // Dropping on the folder body (not on a card) sends the dragged block to the
+  // end of this folder's route. Cross-folder drops are not a reorder.
   jobs.addEventListener('drop', function(e) {
     e.preventDefault();
-    if (!st.drag.path) return;
+    if (!st.drag.paths || st.drag.folder !== folderKey) return;
     import('./drag-reorder.js').then(function(m){ m._finishDrop(group, folderKey, null, 'after'); });
   });
 
@@ -226,8 +249,7 @@ export function buildJobCard(j, group, folderKey) {
     : '<span class="jcard-drag" style="visibility:hidden" aria-hidden="true">&#8942;&#8942;</span>';
   var thumb = j.thumbnail_svg || '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1e293b"/><text x="32" y="40" text-anchor="middle" font-size="28" fill="#334155">?</text></svg>';
   card.innerHTML =
-    '<label class="jcard-sel" title="Select"><input type="checkbox" class="jcard-chk"' + (isSelected ? ' checked' : '') + '></label>'
-    + dragHandle
+    dragHandle
     + '<div class="jcard-thumb">' + thumb + '</div>'
     + '<div class="jcard-body">'
     +   '<div class="jcard-name">' + escHtml(j.name) + '</div>'
@@ -242,15 +264,23 @@ export function buildJobCard(j, group, folderKey) {
     toggleCardMenu(e, j);
   });
 
-  var chk = card.querySelector('.jcard-chk');
-  chk.addEventListener('change', function(e) {
-    e.stopPropagation();
-    toggleJobSelection(j, chk.checked);
+  // File-manager click model: click selects, ctrl/cmd toggles, shift ranges,
+  // double-click opens. Failed jobs are selectable (so they can be bulk-deleted)
+  // but not openable.
+  var _inert = function(e) {
+    return e.target.closest('.jcard-menu-btn') || e.target.closest('.jmenu')
+        || e.target.closest('.jcard-drag') || e.target.closest('.jcard-rename-input');
+  };
+  card.addEventListener('click', function(e) {
+    if (_inert(e)) return;
+    if (e.shiftKey) selectRange(j);
+    else if (e.metaKey || e.ctrlKey) toggleJobSelection(j);
+    else selectOnly(j);
   });
-
   if (j.status !== 'failed') {
-    card.addEventListener('click', function(e) {
-      if (e.target.closest('.jcard-menu-btn') || e.target.closest('.jmenu') || e.target.closest('.jcard-sel') || e.target.closest('.jcard-drag')) return;
+    card.addEventListener('dblclick', function(e) {
+      if (_inert(e)) return;
+      e.preventDefault();  // a shift/ctrl double-click would otherwise select text
       openJob(j.path);
     });
   }
@@ -258,27 +288,41 @@ export function buildJobCard(j, group, folderKey) {
   if (isReady && group) {
     card.draggable = true;
     card.addEventListener('dragstart', function(e) {
+      // Dragging an unselected card makes it the selection first (OS behaviour);
+      // dragging a selected one takes the whole selection along.
+      if (!_selectedJobs.has(j.path)) selectOnly(j);
+      // Only this folder's routable jobs can reorder, so a selection spanning
+      // folders drags just the part that lives here.
+      var paths = (group.jobs || []).filter(function(x) {
+        return _selectedJobs.has(x.path) && x.takeoff_point_4326 && !x.skipped;
+      }).map(function(x){ return x.path; });
+      if (!paths.length) paths = [j.path];
+      st.drag.paths = paths;
       st.drag.path = j.path;
       st.drag.folder = folderKey;
-      card.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
+      _setDragGhost(e, paths.length);
+      paths.forEach(function(p) {
+        var c = document.querySelector('.jcard[data-path="' + CSS.escape(p) + '"]');
+        if (c) c.classList.add('dragging');
+      });
     });
     card.addEventListener('dragend', function() {
-      card.classList.remove('dragging');
-      document.querySelectorAll('.jcard').forEach(function(c){
-        c.classList.remove('drag-over-top', 'drag-over-bottom');
+      st.drag.paths = null; st.drag.path = null; st.drag.folder = null;
+      document.querySelectorAll('.jcard').forEach(function(c) {
+        c.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom');
       });
     });
     card.addEventListener('dragover', function(e) {
-      if (!st.drag.path || st.drag.folder !== folderKey) return;
+      if (!st.drag.paths || st.drag.folder !== folderKey) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
-      var rect = card.getBoundingClientRect();
-      var mid = rect.top + rect.height / 2;
-      document.querySelectorAll('.jcard').forEach(function(c){
+      document.querySelectorAll('.jcard').forEach(function(c) {
         c.classList.remove('drag-over-top', 'drag-over-bottom');
       });
-      card.classList.add(e.clientY < mid ? 'drag-over-top' : 'drag-over-bottom');
+      if (st.drag.paths.indexOf(j.path) !== -1) return;  // dropping on itself: no line
+      var rect = card.getBoundingClientRect();
+      card.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drag-over-top' : 'drag-over-bottom');
     });
     card.addEventListener('dragleave', function() {
       card.classList.remove('drag-over-top', 'drag-over-bottom');
@@ -286,14 +330,33 @@ export function buildJobCard(j, group, folderKey) {
     card.addEventListener('drop', function(e) {
       e.preventDefault();
       e.stopPropagation();
-      if (!st.drag.path || st.drag.path === j.path) return;
+      card.classList.remove('drag-over-top', 'drag-over-bottom');
+      if (!st.drag.paths || st.drag.folder !== folderKey) return;
+      if (st.drag.paths.indexOf(j.path) !== -1) return;
       var rect = card.getBoundingClientRect();
       var pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-      card.classList.remove('drag-over-top', 'drag-over-bottom');
       import('./drag-reorder.js').then(function(m){ m._finishDrop(group, folderKey, j.path, pos); });
     });
   }
 
   return card;
+}
+
+// Multi-drag ghost: the browser's default drag image is the one grabbed card,
+// which reads as "moving one job". Swap in an "N jobs" pill instead. The element
+// has to be in the document when setDragImage() reads it, hence the next-tick
+// removal.
+var _dragGhostEl = null;
+function _setDragGhost(e, n) {
+  if (n < 2 || !e.dataTransfer.setDragImage) return;
+  if (_dragGhostEl) _dragGhostEl.remove();
+  _dragGhostEl = document.createElement('div');
+  _dragGhostEl.className = 'jdrag-ghost';
+  _dragGhostEl.textContent = n + ' jobs';
+  document.body.appendChild(_dragGhostEl);
+  e.dataTransfer.setDragImage(_dragGhostEl, 14, 12);
+  setTimeout(function() {
+    if (_dragGhostEl) { _dragGhostEl.remove(); _dragGhostEl = null; }
+  }, 0);
 }
 
