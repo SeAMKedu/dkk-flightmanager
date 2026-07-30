@@ -1,6 +1,7 @@
 // ── Form controls: GSD, radius, subcategory, simplify, poly state ─────────────
 
 import { st } from '../core/state.js';
+import { gsdCmFromHeight } from '../core/camera.js';
 import { getTplSettings } from '../panels/tpl-modal.js';
 import { map, clearAllLayers, resetMapToUserLocation } from '../map/map-init.js';
 import { markDirty, confirmIfDirty } from '../core/dirty-tracking.js';
@@ -42,8 +43,9 @@ export function updateGsd() {
   var h = parseFloat(document.getElementById('hgt').value);
   var d = st.drones.find(function(x){return x.name === document.getElementById('dsel').value;});
   var el = document.getElementById('gsdv');
-  if (!d || isNaN(h)) { el.textContent = '—'; return; }
-  el.textContent = (h * d.pixel_pitch_um / (d.focal_length_mm * 10)).toFixed(2);
+  var gsd = gsdCmFromHeight(d, h);
+  if (gsd === null) { el.textContent = '—'; return; }
+  el.textContent = gsd.toFixed(2);
   // Auto speed is derived from the height, so it has to re-render with it.
   if (st._speedMsOverride === null) renderSpeedControl();
 }
