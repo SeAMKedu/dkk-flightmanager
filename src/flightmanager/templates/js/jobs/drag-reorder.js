@@ -1,9 +1,10 @@
 // ── Drag-and-drop reordering ──────────────────────────────────────────────────
 
 import { st } from '../core/state.js';
-import { jobApiUrl, haversineM } from '../core/utils.js';
+import { jobApiUrl } from '../core/utils.js';
 import { apiPost, apiPatch } from '../core/api.js';
 import { loadJobsList } from './jobs-panel.js';
+import { reorderBlock, greedyTSP, greedyTSPContinue } from './list-math.js';
 // Circular — only called at runtime:
 import { _mvRefreshRouteData, getMvMode } from '../map/map-view.js';
 
@@ -14,7 +15,6 @@ export async function _finishDrop(group, folderKey, targetPath, pos) {
   var dragPaths = st.drag.paths || (st.drag.path ? [st.drag.path] : []);
   if (!dragPaths.length) return;
   var dragged = new Set(dragPaths);
-  if (targetPath && dragged.has(targetPath)) return;  // dropped on itself
 
   var readyJobs = (group.jobs || []).filter(function(j){ return j.takeoff_point_4326 && !j.skipped; });
 
@@ -26,60 +26,14 @@ export async function _finishDrop(group, folderKey, targetPath, pos) {
   var routedJobs = readyJobs.filter(function(j){ return j.sort_order != null || dragged.has(j.path); });
   var ordered = routedJobs.map(function(j){ return j.path; });
 
-  // Lift the dragged block out (keeping its relative order), then splice it back
-  // in at the drop point. No target = dropped on the folder body → route end.
-  var moving = ordered.filter(function(p){ return dragged.has(p); });
-  var paths  = ordered.filter(function(p){ return !dragged.has(p); });
-  var at = paths.length;
-  if (targetPath) {
-    at = paths.indexOf(targetPath);
-    if (at === -1) return;
-    if (pos !== 'before') at += 1;
-  }
-  paths.splice.apply(paths, [at, 0].concat(moving));
+  var paths = reorderBlock(ordered, dragPaths, targetPath, pos);
+  if (!paths) return;  // dropped on itself / unknown target
 
   try {
     await apiPost('/api/jobs/reorder', {paths: paths});
     await loadJobsList();
     if (getMvMode() && st.mv.currentFolder === folderKey) await _mvRefreshRouteData();
   } catch(e) { console.error('[reorder]', e); }
-}
-
-function _greedyTSP(pts) {
-  if (pts.length <= 1) return pts.slice();
-  var remaining = pts.slice();
-  remaining.sort(function(a, b) {
-    return b.lat !== a.lat ? b.lat - a.lat : a.lng - b.lng;
-  });
-  var route = [remaining.shift()];
-  while (remaining.length) {
-    var last = route[route.length - 1];
-    var bestDist = Infinity, bestIdx = 0;
-    for (var i = 0; i < remaining.length; i++) {
-      var d = haversineM(last.lat, last.lng, remaining[i].lat, remaining[i].lng);
-      if (d < bestDist) { bestDist = d; bestIdx = i; }
-    }
-    route.push(remaining.splice(bestIdx, 1)[0]);
-  }
-  return route;
-}
-
-function _greedyTSPContinue(pts, anchorLat, anchorLng) {
-  if (!pts.length) return [];
-  var remaining = pts.slice();
-  var route = [];
-  var curLat = anchorLat, curLng = anchorLng;
-  while (remaining.length) {
-    var bestDist = Infinity, bestIdx = 0;
-    for (var i = 0; i < remaining.length; i++) {
-      var d = haversineM(curLat, curLng, remaining[i].lat, remaining[i].lng);
-      if (d < bestDist) { bestDist = d; bestIdx = i; }
-    }
-    var next = remaining.splice(bestIdx, 1)[0];
-    route.push(next);
-    curLat = next.lat; curLng = next.lng;
-  }
-  return route;
 }
 
 export function closeRouteConfirmModal() {
@@ -138,7 +92,7 @@ async function _doReRouteAll(readyJobs, folderKey) {
     var tp = j.takeoff_point_4326;
     return {path: j.path, lat: tp[1], lng: tp[0]};
   });
-  var sorted = _greedyTSP(pts);
+  var sorted = greedyTSP(pts);
   var paths = sorted.map(function(p){ return p.path; });
   try {
     await apiPost('/api/jobs/reorder', {paths: paths});
@@ -158,7 +112,7 @@ async function _doRouteRemaining(routed, unrouted, folderKey) {
     var tp = j.takeoff_point_4326;
     return {path: j.path, lat: tp[1], lng: tp[0]};
   });
-  var sorted = _greedyTSPContinue(pts, anchorLat, anchorLng);
+  var sorted = greedyTSPContinue(pts, anchorLat, anchorLng);
 
   try {
     for (var i = 0; i < sorted.length; i++) {

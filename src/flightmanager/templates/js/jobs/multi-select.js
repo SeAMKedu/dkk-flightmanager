@@ -17,6 +17,7 @@ import { escHtml } from '../core/utils.js';
 import { apiPost } from '../core/api.js';
 import { showError } from '../editor/form-controls.js';
 import { loadJobsList, visibleJobs } from './jobs-panel.js';
+import { rangeSpan } from './list-math.js';
 // Circular — only called at runtime:
 import { getMvMode, mvSetSelStyle, _mvUpdateSelBar } from '../map/map-view.js';
 import { openJob } from './job-ops.js';
@@ -65,12 +66,8 @@ export function selectOnly(j) {
 // list. Collapsed folders are excluded — selecting cards nobody can see is a
 // trap. The anchor stays put, so repeated shift-clicks grow/shrink the range.
 export function selectRange(j) {
-  var jobs = visibleJobs();
-  var to = jobs.findIndex(function(x){ return x.path === j.path; });
-  if (to < 0) { selectOnly(j); return; }
-  var from = _selAnchor ? jobs.findIndex(function(x){ return x.path === _selAnchor; }) : -1;
-  if (from < 0) { selectOnly(j); return; }
-  var span = jobs.slice(Math.min(from, to), Math.max(from, to) + 1);
+  var span = rangeSpan(visibleJobs(), _selAnchor, j.path);
+  if (!span) { selectOnly(j); return; }   // no usable anchor
   var keep = new Set(span.map(function(x){ return x.path; }));
   _selectedJobs.forEach(function(p){ if (!keep.has(p)) _drop(p); });
   span.forEach(_add);

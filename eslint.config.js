@@ -6,6 +6,19 @@ import globals from 'globals';
 
 export default [
   {
+    // Node test files: no browser globals, and they import the pure UI modules.
+    files: ['tests/js/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'module',
+      globals: { ...globals.node },
+    },
+    rules: {
+      ...js.configs.recommended.rules,
+      'no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
+    },
+  },
+  {
     files: ['src/flightmanager/templates/js/**/*.js'],
     languageOptions: {
       ecmaVersion: 2023,
