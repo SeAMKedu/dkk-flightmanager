@@ -174,3 +174,76 @@ class TestMergedSortOrder:
             )
             is None
         )
+
+
+class TestMergedTakeoff:
+    """A merged job inherits the first source's takeoff point.
+
+    Without one it is not routable — no route_index, and _tier_sort_key can only
+    place it by sort_order — so it stayed unnumbered until the user saved it.
+    Inheriting makes it a full member of the route immediately. It is a starting
+    point, not a decision: the merged area is larger than any single source.
+    """
+
+    TAKEOFF_A = [22.643, 62.555]
+    TAKEOFF_B = [22.700, 62.600]
+
+    def _sources(self, poly):
+        from pathlib import Path
+
+        return [
+            (
+                Path("/tmp/a"),
+                {
+                    "takeoff_point_4326": self.TAKEOFF_A,
+                    "custom_polygon_4326": poly,
+                    "inputs": {"parcel_ids": ["1"], "property_ids": []},
+                },
+            ),
+            (
+                Path("/tmp/b"),
+                {
+                    "takeoff_point_4326": self.TAKEOFF_B,
+                    "custom_polygon_4326": poly,
+                    "inputs": {"parcel_ids": ["2"], "property_ids": []},
+                },
+            ),
+        ]
+
+    @staticmethod
+    def _square():
+        return {
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [22.64, 62.55],
+                    [22.65, 62.55],
+                    [22.65, 62.56],
+                    [22.64, 62.56],
+                    [22.64, 62.55],
+                ]
+            ],
+        }
+
+    def test_polygon_union_merge_takes_the_first_takeoff(self):
+        from flightmanager.web.routers.management import _merge_by_polygon
+
+        merged = _merge_by_polygon(self._sources(self._square()), "m")
+        assert merged["takeoff_point_4326"] == self.TAKEOFF_A
+
+    def test_id_merge_takes_the_first_takeoff(self):
+        from flightmanager.web.routers.management import _merge_by_ids
+
+        merged = _merge_by_ids(self._sources(None), "m")
+        assert merged["takeoff_point_4326"] == self.TAKEOFF_A
+
+    def test_no_source_takeoff_leaves_it_unset(self):
+        from pathlib import Path
+
+        from flightmanager.web.routers.management import _merge_by_ids
+
+        sources = [
+            (Path("/tmp/a"), {"inputs": {"parcel_ids": ["1"], "property_ids": []}}),
+            (Path("/tmp/b"), {"inputs": {"parcel_ids": ["2"], "property_ids": []}}),
+        ]
+        assert _merge_by_ids(sources, "m")["takeoff_point_4326"] is None

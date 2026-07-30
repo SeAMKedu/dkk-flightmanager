@@ -507,6 +507,11 @@ def _merge_by_ids(all_params: list[tuple[Path, dict]], new_name: str) -> dict:
         ),
         "safety": first.get("safety", {"preview_radius_m": None}),
         "custom_polygon_4326": None,
+        # Inherit the first source's takeoff so the merged job is routable
+        # immediately (it gets a route_index and can be flown/ordered) instead of
+        # waiting for a save. It is a starting point, not a decision — the merged
+        # area is larger than any one source, so check it before flying.
+        "takeoff_point_4326": first.get("takeoff_point_4326"),
         "batch_created": False,
         "color": None,
         "merge_strategy": "ids",
@@ -560,6 +565,9 @@ def _merge_by_polygon(all_params: list[tuple[Path, dict]], new_name: str) -> dic
         ),
         "safety": first.get("safety", {"preview_radius_m": None}),
         "custom_polygon_4326": dict(mapping(merged)),
+        # See _merge_by_ids: inherited from the first source so the merged job is
+        # routable right away rather than only after a save.
+        "takeoff_point_4326": first.get("takeoff_point_4326"),
         "batch_created": False,
         "color": None,
         "merge_strategy": "polygon_union",
