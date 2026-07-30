@@ -47,7 +47,7 @@ from flightmanager.geo.powerlines import (
     correct_overhead_from_pylons,
 )
 from flightmanager.storage.cache import TileRecord, get_tiles, tile_provenance
-from flightmanager.config import AppConfig
+from flightmanager.config import AppConfig, height_review_reasons
 from flightmanager.geo.elevation import tile_fetcher as dem_fetcher
 from shapely import make_valid
 from shapely.ops import unary_union
@@ -192,6 +192,7 @@ def export_job(  # noqa: C901
         cache_dir=config.cache.cache_dir,
     )
     all_review_reasons.extend(zone_result.reasons)
+    all_review_reasons.extend(height_review_reasons(config))
 
     # ------------------------------------------------------------------
     # 7. KMZ — one per piece (split policy) or single
@@ -597,7 +598,11 @@ def analyse_survey(  # noqa: C901
             }
         )
 
-    all_review_reasons = list(survey_geom.review_reasons) + list(zone_result.reasons)
+    all_review_reasons = (
+        list(survey_geom.review_reasons)
+        + list(zone_result.reasons)
+        + height_review_reasons(config)
+    )
     needs_review = bool(all_review_reasons) or not zone_result.checked
     flight_ready = zone_result.flight_ready and not needs_review
 

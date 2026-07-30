@@ -105,3 +105,47 @@ class TestSolveMaxHeight:
         sol = solve_max_height(lambda h: 4.0, lo=20, hi=120, budget_pct=30)
         assert sol.height_m == 120
         assert sol.area_lost_pct == pytest.approx(4.0)
+
+
+class TestHeightReviewReasons:
+    """Heights above their ceilings are flagged, not clamped or ignored."""
+
+    def _cfg(self, height_m: float):
+        from flightmanager.config import load_config, apply_config_overrides
+
+        cfg = load_config()
+        apply_config_overrides(cfg, drone="m3m-ms", height_m=height_m)
+        return cfg
+
+    def test_normal_height_is_clean(self):
+        from flightmanager.config import height_review_reasons
+
+        assert height_review_reasons(self._cfg(60)) == []
+
+    def test_above_configured_ceiling_is_flagged(self):
+        from flightmanager.config import height_review_reasons
+
+        cfg = self._cfg(115)  # default ceiling 110, still under the 120 legal limit
+        reasons = height_review_reasons(cfg)
+        assert len(reasons) == 1
+        assert "configured ceiling" in reasons[0]
+
+    def test_above_the_eu_limit_says_so_specifically(self):
+        from flightmanager.config import height_review_reasons
+
+        reasons = height_review_reasons(self._cfg(300))
+        assert len(reasons) == 1
+        assert "open-category" in reasons[0] and "authorisation" in reasons[0]
+
+    def test_overrides_no_longer_raise_the_ceiling_to_fit(self):
+        """The regression this replaced: any height used to lift the ceiling."""
+        cfg = self._cfg(300)
+        assert cfg.flight.max_height_agl_m == 110.0
+
+    def test_uses_the_active_drone_not_the_m3e_constants(self):
+        from flightmanager.config import height_review_reasons
+
+        # derived_flight_height_m is hardcoded to M3E; a 300 m m3m-ms job must
+        # still be reported as 300 m.
+        reasons = height_review_reasons(self._cfg(300))
+        assert "300 m" in reasons[0]

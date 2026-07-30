@@ -145,6 +145,38 @@ class FlightConfig(BaseModel):
 # always hold 30 m.  Floor applied by AppConfig.resolve_home_buffer_m().
 A2_MIN_SEPARATION_M = 30.0
 
+# EU open category hard ceiling (AGL).  Flying above it is not forbidden outright
+# -- it needs an authorisation -- so exceeding it is a review flag, not an error.
+EU_OPEN_CATEGORY_MAX_AGL_M = 120.0
+
+
+def height_review_reasons(config: "AppConfig") -> list[str]:
+    """Review reasons for a flight height above its ceilings.
+
+    ``flight.max_height_agl_m`` used to be silently raised to whatever height was
+    requested, which made it a setting that constrained nothing -- and nothing
+    else in the codebase ever read it, so a 300 m job passed every gate.  It is
+    now left alone and checked here instead.  These are flags rather than hard
+    errors on purpose: a pilot may legitimately fly higher with an authorisation,
+    so the job is marked for human review rather than refused.
+    """
+    # Not flight.derived_flight_height_m — that one is hardcoded to the M3E
+    # constants for backward compatibility and would misreport any other drone.
+    height_m = config.active_drone().height_from_gsd(config.flight.target_gsd_cm)
+    reasons: list[str] = []
+    if height_m > EU_OPEN_CATEGORY_MAX_AGL_M:
+        reasons.append(
+            f"Flight height {height_m:.0f} m AGL exceeds the "
+            f"{EU_OPEN_CATEGORY_MAX_AGL_M:.0f} m EU open-category limit "
+            f"— requires an authorisation"
+        )
+    elif height_m > config.flight.max_height_agl_m:
+        reasons.append(
+            f"Flight height {height_m:.0f} m AGL is above the configured "
+            f"ceiling of {config.flight.max_height_agl_m:.0f} m"
+        )
+    return reasons
+
 
 class HomeSafetyConfig(BaseModel):
     operating_subcategory: Literal["A2", "A3"] = "A2"
@@ -614,7 +646,9 @@ def apply_config_overrides(  # noqa: C901
     if height_m is not None:
         active = cfg.active_drone()
         cfg.flight.target_gsd_cm = active.gsd_from_height(height_m)
-        cfg.flight.max_height_agl_m = max(cfg.flight.max_height_agl_m, height_m + 1)
+        # Deliberately does NOT raise max_height_agl_m to fit the request. It
+        # used to, which made the ceiling meaningless (any height lifted it) —
+        # heights above it are flagged by height_review_reasons() instead.
 
     if subcategory:
         sub = subcategory.upper()
