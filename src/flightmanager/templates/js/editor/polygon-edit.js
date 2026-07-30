@@ -249,7 +249,10 @@ function _currentSurveyGeom() {
 }
 
 export function resetPoly() {
-  saveEdit();
+  // cancelEdit, not saveEdit: saveEdit would bake the in-progress geometry (and
+  // queue a preview for it) only for _clearEditedPoly to throw it away on the
+  // next line — two previews for one click, the first of them pointless.
+  cancelEdit();
   _clearEditedPoly();
   if (st.editor.autoTimer) { clearTimeout(st.editor.autoTimer); st.editor.autoTimer = null; }
   document.getElementById('offset').value = 0;

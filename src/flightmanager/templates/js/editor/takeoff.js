@@ -101,7 +101,11 @@ export function _clearTakeoff() {
 
 // Eye-toggle for takeoff marker (not in lrs, handled separately)
 document.getElementById('leg-takeoff').addEventListener('click', function() {
+  // Toggle the class even with no marker on the map, so the button never
+  // desyncs from what it claims: _renderTakeoffMarker() reads this 'off' state
+  // when a marker later appears.
+  var off = this.classList.toggle('off');
   if (!_takeoffMarker) return;
-  if (this.classList.toggle('off')) { map.removeLayer(_takeoffMarker); _hideVlos(); }
+  if (off) { map.removeLayer(_takeoffMarker); _hideVlos(); }
   else _takeoffMarker.addTo(map);
 });

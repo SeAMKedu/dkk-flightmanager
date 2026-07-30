@@ -24,7 +24,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;height:1
 .sec-hdr h3{margin-bottom:0}
 .sec-chev{font-size:11px;color:#94a3b8;display:inline-block;transition:transform .2s ease;line-height:1}
 .sec.is-coll.collapsed .sec-chev{transform:rotate(-90deg)}
-.sec-body{overflow:hidden;max-height:600px;padding:0 10px 8px;transition:max-height .22s ease,padding-bottom .22s ease}
+/* max-height only exists to give the collapse something to animate; it must stay
+   far above any real section height or overflow:hidden silently clips the
+   controls (the Flight section is ~300px today). */
+.sec-body{overflow:hidden;max-height:2000px;padding:0 10px 8px;transition:max-height .22s ease,padding-bottom .22s ease}
 .sec.is-coll.collapsed .sec-body{max-height:0;padding-bottom:0}
 label{display:block;font-size:11px;font-weight:500;color:#475569;margin-bottom:2px;margin-top:6px}
 label:first-of-type{margin-top:0}
