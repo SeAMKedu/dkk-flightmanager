@@ -7,6 +7,7 @@ import { markDirty } from '../core/dirty-tracking.js';
 import { notifyCesiumRouteReady } from '../three-d/cesium-view.js';
 import { getTplSettings } from '../panels/tpl-modal.js';
 import { footprintM, autoSpeedMs } from '../core/camera.js';
+import { bindHoldRepeat } from '../core/hold-repeat.js';
 
 var _routeDebounceTimer = null;
 var _routeLayer = null;
@@ -496,60 +497,21 @@ export function setSpeedSilent(v) {
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 (function _initAngleButtons() {
-  var _angleHoldTimer = null, _angleRepeatInterval = null;
-
-  function _stopRepeat() {
-    clearTimeout(_angleHoldTimer);
-    clearInterval(_angleRepeatInterval);
-    _angleHoldTimer = null; _angleRepeatInterval = null;
-    updateRouteOverlay();
-  }
-
-  function _startRepeat(dir) {
-    routeAngleStep(dir);
-    _angleHoldTimer = setTimeout(function() {
-      _angleRepeatInterval = setInterval(function() { routeAngleStep(dir); }, 80);
-    }, 350);
-  }
-
   ['route-minus', 'route-plus'].forEach(function(id) {
-    var btn = document.getElementById(id);
     var dir = id === 'route-plus' ? 1 : -1;
-    btn.addEventListener('mousedown', function(e) { e.preventDefault(); _startRepeat(dir); });
-    btn.addEventListener('touchstart', function(e) { e.preventDefault(); _startRepeat(dir); }, {passive: false});
-    ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(function(ev) {
-      btn.addEventListener(ev, _stopRepeat);
-    });
+    bindHoldRepeat(
+      document.getElementById(id),
+      function() { routeAngleStep(dir); },
+      {onStop: function() { updateRouteOverlay(); }}
+    );
   });
-
   _renderAngleControl();
 }());
 
 (function _initSpeedButtons() {
-  var _speedHoldTimer = null, _speedRepeatInterval = null;
-
-  function _stopRepeat() {
-    clearTimeout(_speedHoldTimer);
-    clearInterval(_speedRepeatInterval);
-    _speedHoldTimer = null; _speedRepeatInterval = null;
-  }
-
-  function _startRepeat(dir) {
-    speedStep(dir);
-    _speedHoldTimer = setTimeout(function() {
-      _speedRepeatInterval = setInterval(function() { speedStep(dir); }, 80);
-    }, 350);
-  }
-
   ['speed-minus', 'speed-plus'].forEach(function(id) {
-    var btn = document.getElementById(id);
     var dir = id === 'speed-plus' ? 1 : -1;
-    btn.addEventListener('mousedown', function(e) { e.preventDefault(); _startRepeat(dir); });
-    btn.addEventListener('touchstart', function(e) { e.preventDefault(); _startRepeat(dir); }, {passive: false});
-    ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(function(ev) {
-      btn.addEventListener(ev, _stopRepeat);
-    });
+    bindHoldRepeat(document.getElementById(id), function() { speedStep(dir); });
   });
-
   renderSpeedControl();
 }());
