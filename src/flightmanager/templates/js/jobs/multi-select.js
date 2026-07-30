@@ -77,10 +77,17 @@ export function selectRange(j) {
   _updateSelBar();
 }
 
-// Select every given job (additive) — used by the folder select-all button.
+// Add/remove a batch of jobs with a single bar refresh — the folder select-all
+// button toggles up to ~50 jobs at once, and in map view every bar refresh
+// re-renders the battery timeline and the stat panel.
 export function selectJobs(jobs) {
   (jobs || []).forEach(_add);
   if (jobs && jobs.length) _selAnchor = jobs[jobs.length - 1].path;
+  _updateSelBar();
+}
+
+export function deselectJobs(jobs) {
+  (jobs || []).forEach(function(j){ _drop(j.path); });
   _updateSelBar();
 }
 

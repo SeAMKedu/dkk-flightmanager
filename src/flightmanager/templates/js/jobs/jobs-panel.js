@@ -5,8 +5,8 @@ import { escHtml } from '../core/utils.js';
 import { apiGet, apiPost } from '../core/api.js';
 import { showError, updateFolderHint } from '../editor/form-controls.js';
 // Circular — only called at runtime:
-import { toggleJobSelection, selectOnly, selectRange, selectJobs, clearSelection,
-         refreshSelection, _selectedJobs } from './multi-select.js';
+import { toggleJobSelection, selectOnly, selectRange, selectJobs, deselectJobs,
+         clearSelection, refreshSelection, _selectedJobs } from './multi-select.js';
 import { toggleCardMenu } from './card-menu.js';
 import { openJob } from './job-ops.js';
 
@@ -136,8 +136,7 @@ function buildFolderSection(group) {
     e.stopPropagation();
     var folderJobs = group.jobs || [];
     var allSelected = folderJobs.length > 0 && folderJobs.every(function(j){ return _selectedJobs.has(j.path); });
-    if (allSelected) folderJobs.forEach(function(j){ toggleJobSelection(j, false); });
-    else selectJobs(folderJobs);
+    if (allSelected) deselectJobs(folderJobs); else selectJobs(folderJobs);
   });
 
   hdr.addEventListener('click', function(e) {
