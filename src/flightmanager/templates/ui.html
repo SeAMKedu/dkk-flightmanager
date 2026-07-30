@@ -653,6 +653,9 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
-<script type="module" src="/static/js/core/main.js"></script>
+<!-- Content-versioned: the {{ asset_token }} segment changes whenever any
+     template/JS file does, so caches cannot serve a stale module graph.
+     Relative imports inherit the token from this URL. -->
+<script type="module" src="/static/v/{{ asset_token }}/js/core/main.js"></script>
 </body>
 </html>
