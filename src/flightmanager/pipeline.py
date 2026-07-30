@@ -61,6 +61,7 @@ from flightmanager.geo.geometry import (
     vertex_count,
     suggest_takeoff_point,
 )
+from flightmanager.geo.simplify import simplify_pieces
 from flightmanager.logging_setup import setup_logging
 from flightmanager.storage.manifest import build_manifest
 from flightmanager.geo.parcels import fetch_parcels
@@ -788,12 +789,20 @@ def _synth_survey_geom(
     power_line_geoms: list | None = None,
     pl_buf_m: float = 0.0,
     baseline_geom_3067: Any | None = None,
+    polygon_cfg: Any | None = None,
 ) -> SurveyGeometry:
     """Build a synthetic SurveyGeometry from a user-supplied polygon.
 
     Used when the user has drawn or edited the polygon directly, bypassing
     ``process_survey()``.  Keepout is still applied so area_lost_pct reflects
-    how much of the drawn polygon is blocked by buildings / power lines.
+    how much of the drawn polygon is blocked by buildings / power lines, and
+    simplification is applied for the same reason: this path serves scratch
+    polygons, hand-edited parcels, bridge/cut results and polygon-union merges,
+    and the editor offers a Simplify control for all of them.  Skipping it here
+    made that control a silent no-op for every one of those jobs (the polygon
+    came back with exactly the vertices it went in with, at any tolerance).
+
+    ``polygon_cfg`` is a PolygonConfig; when omitted, no simplification runs.
 
     ``baseline_geom_3067`` is the original parcel/property union in EPSG:3067.
     When supplied, area_lost_pct is computed relative to it — so editing a
@@ -817,6 +826,20 @@ def _synth_survey_geom(
             review_reasons.append("Keep-out removed 100.0% of survey area")
         else:
             survey_3067 = clipped
+
+    # Simplify after keep-out, matching process_survey's ordering so the clipped
+    # edges stay accurate. Measured before the area/coverage numbers below, which
+    # must describe the polygon that is actually flown.
+    if polygon_cfg is not None:
+        parts = (
+            list(survey_3067.geoms)
+            if survey_3067.geom_type == "MultiPolygon"
+            else [survey_3067]
+        )
+        simplified = simplify_pieces(parts, polygon_cfg)
+        merged = simplified[0] if len(simplified) == 1 else unary_union(simplified)
+        if not merged.is_empty:
+            survey_3067 = merged if merged.is_valid else make_valid(merged)
 
     covered = survey_3067.intersection(baseline_3067)
     area_lost_pct = (
@@ -891,6 +914,7 @@ def _build_survey_geometry(
             pl_geoms,
             pl_buf,
             baseline_geom_3067=baseline_3067,
+            polygon_cfg=config.polygon,
         )
     log.info("Computing survey geometry from inputs …")
     return process_survey(
