@@ -648,7 +648,11 @@ async def merge_jobs(req: MergeRequest):
     # Default the destination to the sources' shared folder (when they all live
     # in one), so a merge stays put instead of dropping into the output root.
     src_folders = {(p.rsplit("/", 1)[0] if "/" in p else None) for p in req.job_paths}
-    common_folder = next(iter(src_folders)) if len(src_folders) == 1 else None
+    # `None` is a real folder here (the output root), so "do the sources share a
+    # folder" must be asked separately from "is that folder named". Conflating
+    # them made every root-level merge look cross-folder and land unrouted.
+    sources_share_folder = len(src_folders) == 1
+    common_folder = next(iter(src_folders)) if sources_share_folder else None
     folder = req.folder or common_folder
 
     dest_parent = resolve_folder_dir(output_dir, folder)
@@ -670,12 +674,17 @@ async def merge_jobs(req: MergeRequest):
         all_params,
         dest_parent,
         new_name,
-        same_folder=common_folder is not None and folder == common_folder,
+        same_folder=sources_share_folder and folder == common_folder,
         delete_sources=req.delete_sources,
     )
     if slot is not None:
         merged_params["sort_order"] = slot
     save_params(dest_dir, merged_params)
+    # Give the card a thumbnail straight away. A merged job is not exported yet
+    # (no KMZ, no takeoff), so without this it shows the "?" placeholder and
+    # reads as broken rather than as pending. No-op for the ID-combine strategy,
+    # whose geometry is only re-fetched on the next preview.
+    _write_thumbnail(dest_dir, merged_params.get("custom_polygon_4326"))
 
     if req.delete_sources:
         _delete_merged_sources(output_dir, req.job_paths)

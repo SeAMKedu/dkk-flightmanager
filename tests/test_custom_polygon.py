@@ -22,7 +22,10 @@ def _noisy_polygon_4326():
 
     cx, cy = 300000.0, 6980000.0  # EPSG:3067, near Seinäjoki
     pts = [
-        (cx + 150 * math.cos(2 * math.pi * i / 200), cy + 150 * math.sin(2 * math.pi * i / 200))
+        (
+            cx + 150 * math.cos(2 * math.pi * i / 200),
+            cy + 150 * math.sin(2 * math.pi * i / 200),
+        )
         for i in range(200)
     ]
     assert pyproj  # imported for the CRS side effect in reproject_to_4326
@@ -33,7 +36,7 @@ def _synth(poly_4326, polygon_cfg):
     return _synth_survey_geom(
         poly_4326,
         0.0,
-        [],                       # no buildings -> no keep-out clipping
+        [],  # no buildings -> no keep-out clipping
         HomeSafetyConfig(),
         None,
         0.0,
@@ -105,3 +108,69 @@ class TestCustomPolygonSimplify:
         )
         assert simp.survey_vertex_count < raw.survey_vertex_count / 2
         assert simp.final_area_ha == pytest.approx(raw.final_area_ha, rel=0.01)
+
+
+class TestMergedSortOrder:
+    """Slot assignment for a merged job among its sources' siblings."""
+
+    @staticmethod
+    def _params(*sort_orders):
+        from pathlib import Path
+
+        return [
+            (Path(f"/tmp/j{i}"), {"sort_order": so}) for i, so in enumerate(sort_orders)
+        ]
+
+    def test_root_level_merge_gets_a_slot(self, tmp_path):
+        """The regression: root jobs have folder None, and treating that as
+        'no common folder' made every root merge land unrouted at the list end."""
+        from flightmanager.web.routers.management import _merged_sort_order
+
+        slot = _merged_sort_order(
+            self._params(0, 1),
+            tmp_path,
+            "merged",
+            same_folder=True,  # sources share the root folder
+            delete_sources=False,
+        )
+        assert slot == 2  # right after the last source
+
+    def test_deleting_sources_reuses_their_first_slot(self, tmp_path):
+        from flightmanager.web.routers.management import _merged_sort_order
+
+        slot = _merged_sort_order(
+            self._params(4, 7),
+            tmp_path,
+            "merged",
+            same_folder=True,
+            delete_sources=True,
+        )
+        assert slot == 4
+
+    def test_cross_folder_merge_stays_unrouted(self, tmp_path):
+        from flightmanager.web.routers.management import _merged_sort_order
+
+        assert (
+            _merged_sort_order(
+                self._params(0, 1),
+                tmp_path,
+                "merged",
+                same_folder=False,
+                delete_sources=False,
+            )
+            is None
+        )
+
+    def test_unrouted_sources_give_no_slot(self, tmp_path):
+        from flightmanager.web.routers.management import _merged_sort_order
+
+        assert (
+            _merged_sort_order(
+                self._params(None, None),
+                tmp_path,
+                "merged",
+                same_folder=True,
+                delete_sources=False,
+            )
+            is None
+        )

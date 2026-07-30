@@ -937,18 +937,26 @@ def route_indices(output_dir: Path, paths: list[str]) -> dict[str, int | None]:
 def _tier_sort_key(j: dict) -> tuple:
     """Four-tier sort key for job lists.
 
-    Tier 0 — ready, explicit sort_order (numbered, drag-ordered)
+    Tier 0 — explicit sort_order (numbered, drag-ordered)
     Tier 1 — ready, no sort_order (has takeoff point, awaiting ordering)
     Tier 2 — exported (has run_at or flight_ready field), no takeoff point
     Tier 3 — untouched batch skeletons
     Within each tier: saved_at / modified_at ascending (oldest first keeps list stable).
+
+    An explicit sort_order alone earns tier 0, without requiring a takeoff point.
+    A freshly merged job is exactly that case: /api/merge assigns it a slot and
+    shifts its later siblings to make room, but it has no takeoff until it is
+    saved, so requiring one sent it to the bottom of the list — the merge opened
+    a slot the sort then ignored. It still gets no route_index (attach_route_index
+    needs a takeoff), so it sits between its sources unnumbered until saved,
+    without consuming a number from them.
     """
     has_takeoff = j.get("takeoff_point_4326") is not None
     so = j.get("sort_order")
     untouched = j.get("untouched", False)
     ts = j.get("saved_at") or j.get("run_at") or j.get("modified_at") or ""
 
-    if has_takeoff and so is not None:
+    if so is not None:
         return (0, so, ts)
     if has_takeoff:
         return (1, 0, ts)

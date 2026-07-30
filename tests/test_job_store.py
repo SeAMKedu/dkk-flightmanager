@@ -846,3 +846,43 @@ class TestRouteIndices:
     def test_missing_path_absent(self, tmp_path):
         result = route_indices(tmp_path, ["ghost"])
         assert result == {}
+
+
+class TestTierSortKey:
+    """List ordering: an explicit sort_order places a job, takeoff or not.
+
+    A freshly merged job has a slot (assigned by /api/merge, which shifts its
+    later siblings to make room) but no takeoff until it is saved. Requiring a
+    takeoff for tier 0 sent it to the bottom of the list, so the merge opened a
+    slot that the sort then ignored.
+    """
+
+    @staticmethod
+    def _key(**kw):
+        from flightmanager.storage.job_store import _tier_sort_key
+
+        return _tier_sort_key(kw)
+
+    def test_sort_order_without_takeoff_is_tier_0(self):
+        assert self._key(sort_order=3)[0] == 0
+
+    def test_freshly_merged_job_sorts_between_its_sources(self):
+        src_a = self._key(sort_order=1, takeoff_point_4326=[22.8, 62.7])
+        merged = self._key(sort_order=2)  # no takeoff yet
+        src_b = self._key(sort_order=3, takeoff_point_4326=[22.8, 62.7])
+        assert src_a < merged < src_b
+
+    def test_routed_jobs_still_precede_unrouted_ready_ones(self):
+        routed = self._key(sort_order=9, takeoff_point_4326=[22.8, 62.7])
+        ready = self._key(takeoff_point_4326=[22.8, 62.7])
+        assert routed < ready
+
+    def test_ready_beats_exported_beats_untouched(self):
+        ready = self._key(takeoff_point_4326=[22.8, 62.7])
+        exported = self._key()
+        untouched = self._key(untouched=True)
+        assert ready < exported < untouched
+
+    def test_sort_order_zero_is_not_treated_as_missing(self):
+        """0 is a real slot — a falsy-check here would demote the first job."""
+        assert self._key(sort_order=0)[0] == 0
