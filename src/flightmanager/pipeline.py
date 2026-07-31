@@ -276,7 +276,12 @@ def export_job(  # noqa: C901
     # (using the KMZ route in advanced mode, else a planned route for simple mode),
     # then intersect once with the parcel geometry so piece seams aren't double-counted.
     coverage_stats = _compute_coverage_stats(
-        survey_geom, kmz_results, config, drone_cfg, flight_height_m
+        survey_geom,
+        kmz_results,
+        config,
+        drone_cfg,
+        flight_height_m,
+        reference_3067=_coverage_reference_3067(custom_polygon_4326),
     )
 
     manifest = build_manifest(
@@ -632,6 +637,24 @@ def analyse_survey(  # noqa: C901
         inp.power_lines,
     )
 
+    # Camera coverage of the parcel — the editor's headline "how much of the
+    # field do I actually photograph". Deliberately the same helper the export
+    # uses (with no KMZ, so it plans its own route per piece), so the number in
+    # the live status panel is the number that ends up in the manifest rather
+    # than a parallel estimate that can disagree.
+    try:
+        _coverage = _compute_coverage_stats(
+            survey_geom,
+            [],
+            config,
+            drone_cfg,
+            flight_height_m,
+            reference_3067=_coverage_reference_3067(custom_polygon_4326),
+        )
+    except Exception as exc:  # coverage is informational — never fail a preview
+        log.warning("Preview: coverage estimate failed — %s", exc)
+        _coverage = {}
+
     # Power lines for map display (both overhead and underground)
     power_lines_data = []
     for pl in inp.power_lines:
@@ -662,6 +685,10 @@ def analyse_survey(  # noqa: C901
             "original_area_ha": round(survey_geom.original_area_ha, 4),
             "final_area_ha": round(survey_geom.final_area_ha, 4),
             "area_lost_pct": round(survey_geom.area_lost_pct, 2),
+            "parcel_coverage_pct": _coverage.get("parcel_coverage_pct"),
+            "coverage_area_ha": _coverage.get("coverage_area_ha"),
+            "parcel_covered_ha": _coverage.get("parcel_covered_ha"),
+            "coverage_reference_ha": _coverage.get("coverage_reference_ha"),
             "survey_vertex_count": survey_geom.survey_vertex_count,
             "flight_height_m": round(flight_height_m, 2),
             "target_gsd_cm": round(config.flight.target_gsd_cm, 2),
@@ -724,12 +751,28 @@ class _InputResult:
     property_fetch_ts: str | None
 
 
+def _coverage_reference_3067(custom_polygon_4326: Any | None):
+    """Denominator for camera coverage: the area the job set out to fly.
+
+    The drawn polygon when the user supplied one (a hand-split piece must be
+    measured against itself, not against its parent parcel), otherwise None so
+    _compute_coverage_stats falls back to the parcel baseline.
+    """
+    if custom_polygon_4326 is None:
+        return None
+    try:
+        return reproject_to_3067(custom_polygon_4326)
+    except Exception:
+        return None
+
+
 def _compute_coverage_stats(
     survey_geom: SurveyGeometry,
     kmz_results: list,
     config: Any,
     drone_cfg: Any,
     flight_height_m: float,
+    reference_3067: Any | None = None,
 ) -> dict:
     """Camera-coverage-vs-parcel stats for a whole job (all pieces).
 
@@ -739,6 +782,14 @@ def _compute_coverage_stats(
     lawnmower on-device, so we plan the same route here as the export/estimate
     paths do and use the flat nominal altitude. Piece footprints are unioned
     before intersecting the parcel so seams aren't double-counted.
+
+    ``reference_3067`` is the area the job *set out* to fly and is the
+    denominator. It defaults to ``survey_geom.original_3067`` (the parcel union),
+    which is right for an ID-derived job. It must be the **drawn polygon** for a
+    hand-split piece: there the baseline is the whole parent parcel, so measuring
+    against it reports a piece that images its own area completely as covering
+    only a fraction of the field. ``_synth_survey_geom`` already draws this same
+    distinction for its area-loss threshold.
     """
     from shapely.ops import unary_union
 
@@ -767,10 +818,13 @@ def _compute_coverage_stats(
             "coverage_area_ha": 0.0,
             "parcel_covered_ha": 0.0,
             "parcel_coverage_pct": 0.0,
+            "coverage_reference_ha": 0.0,
         }
 
     coverage = unary_union(cov_polys)
-    original = survey_geom.original_3067
+    original = (
+        reference_3067 if reference_3067 is not None else survey_geom.original_3067
+    )
     inside = coverage.intersection(original) if original is not None else coverage
     orig_area = original.area if original is not None else 0.0
     pct = (inside.area / orig_area * 100.0) if orig_area > 0 else 0.0
@@ -778,6 +832,10 @@ def _compute_coverage_stats(
         "coverage_area_ha": round(coverage.area * 1e-4, 4),
         "parcel_covered_ha": round(inside.area * 1e-4, 4),
         "parcel_coverage_pct": round(min(100.0, pct), 2),
+        # The denominator that percentage is against — the parcel for an
+        # ID-derived job, the drawn piece for a split. Callers must show this
+        # rather than original_area_ha, or the numbers contradict each other.
+        "coverage_reference_ha": round(orig_area * 1e-4, 4),
     }
 
 

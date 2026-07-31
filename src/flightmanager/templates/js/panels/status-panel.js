@@ -28,6 +28,23 @@ export function renderStatus(s) {
   var modeH = !s ? _dash
     : st._waypointMode ? '<span style="color:#a78bfa;font-weight:700">Variable alt</span>'
                        : '<span style="color:#94a3b8">Terrain follow</span>';
+
+  // Camera coverage: how much of the original parcel the strips actually image.
+  // Not the complement of area_lost_pct — the outer strips' footprints reach
+  // past the flight polygon edge, so coverage can exceed 100 - lost.
+  var cov = s && s.parcel_coverage_pct;
+  var covVal = _dash;
+  var covTitle = 'Share of the area this job set out to fly that the camera actually images';
+  if (s && cov != null) {
+    covVal = cov.toFixed(1) + ' %';
+    // The numerator and denominator must both come from the coverage stats.
+    // original_area_ha is the parent parcel, which for a split piece disagrees
+    // with the percentage (a fully imaged piece would read "1.5 of 18 ha").
+    if (s.parcel_covered_ha != null && s.coverage_reference_ha != null) {
+      covTitle += ' — ' + s.parcel_covered_ha.toFixed(2)
+                + ' of ' + s.coverage_reference_ha.toFixed(2) + ' ha';
+    }
+  }
   document.getElementById('spcontent').innerHTML =
     sh
    +'<div class="sp-body">'
@@ -37,7 +54,7 @@ export function renderStatus(s) {
    +'<div class="sbox"><div class="slbl">Height</div><div class="sval">'+(s && st._waypointMode && st._altProfileMin != null ? Math.round(st._altProfileMin)+'–'+Math.round(st._altProfileMax)+' m' : fmt0(s&&s.flight_height_m)+' '+(s?'m':''))+' </div></div>'
    +'<div class="sbox"><div class="slbl">GSD</div><div class="sval">'+fmt2(s&&s.target_gsd_cm)+' '+(s?'cm':'')+' </div></div>'
    +'<div class="sbox"><div class="slbl">Mode</div><div class="sval">'+modeH+'</div></div>'
-   +'<div class="sbox"><div class="slbl">Lost</div><div class="sval">'+fmt1(s&&s.area_lost_pct)+' '+(s?'%':'')+' </div></div>'
+   +'<div class="sbox" title="'+covTitle+'"><div class="slbl">Coverage</div><div class="sval">'+covVal+'</div></div>'
    +'<div class="sbox"><div class="slbl">Zones</div><div class="sval">'+zh+'</div></div>'
    +'</div>'
    +'<div class="sgrid">'

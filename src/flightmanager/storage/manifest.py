@@ -20,7 +20,7 @@ from flightmanager.geo.geometry import SurveyGeometry
 # storage-shape changes. Jobs whose manifest records an older value are flagged as
 # "needs refresh" (see job_store.refresh_status). Distinct from `tool_version` (the
 # package/git version, which bumps every release).
-PIPELINE_VERSION = 3
+PIPELINE_VERSION = 4
 
 # CC-BY attribution templates keyed by dataset.
 # The ``{date}`` placeholder is filled with the tile's fetch date (YYYY-MM-DD).
@@ -118,9 +118,15 @@ def build_manifest(
             "original_area_ha": round(survey_geom.original_area_ha, 4),
             "final_area_ha": round(survey_geom.final_area_ha, 4),
             "area_lost_pct": round(survey_geom.area_lost_pct, 2),
-            # Camera-coverage-vs-parcel: how much of the original parcel the strip
-            # footprints actually image. parcel_covered_ha is the summable numerator
-            # used to recombine split siblings in job_store.
+            # Camera coverage: how much of the area this job set out to fly the
+            # strip footprints actually image. The denominator is the parcel for
+            # an ID-derived job and the *drawn polygon* for a hand-split piece —
+            # measuring a piece against its parent parcel reports a fully imaged
+            # piece as covering a fraction of the field (see
+            # pipeline._coverage_reference_3067). parcel_covered_ha is the
+            # summable numerator used to recombine split siblings in job_store;
+            # pieces are disjoint, so summing them cannot double-count a
+            # footprint that overhangs from one piece into its neighbour.
             "coverage_area_ha": (coverage_stats or {}).get("coverage_area_ha"),
             "parcel_covered_ha": (coverage_stats or {}).get("parcel_covered_ha"),
             "parcel_coverage_pct": (coverage_stats or {}).get("parcel_coverage_pct"),
