@@ -6,6 +6,7 @@ import { apiPost } from '../core/api.js';
 import { watchProgress } from '../core/sse.js';
 import { loadJobsList } from './jobs-panel.js';
 import { closeFolderDialog, submitFolder } from './card-menu.js';
+import { openModal, closeModal } from '../panels/modal-utils.js';
 
 var _batchType = 'parcels';
 
@@ -31,12 +32,12 @@ export function openBatchDialog() {
 
   document.getElementById('batch-form').style.display = 'flex';
   document.getElementById('batch-progress').style.display = 'none';
-  document.getElementById('batch-modal').classList.add('open');
+  openModal('batch-modal');
   _updateBatchCount();
 }
 
 export function closeBatchDialog() {
-  document.getElementById('batch-modal').classList.remove('open');
+  closeModal('batch-modal');
 }
 
 var _batchPlaceholders = {

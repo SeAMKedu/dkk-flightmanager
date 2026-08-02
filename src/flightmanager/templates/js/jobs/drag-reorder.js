@@ -5,6 +5,7 @@ import { jobApiUrl } from '../core/utils.js';
 import { apiPost, apiPatch } from '../core/api.js';
 import { loadJobsList } from './jobs-panel.js';
 import { reorderBlock, greedyTSP, greedyTSPContinue } from './list-math.js';
+import { openModal, closeModal } from '../panels/modal-utils.js';
 // Circular — only called at runtime:
 import { _mvRefreshRouteData, getMvMode } from '../map/map-view.js';
 
@@ -37,7 +38,7 @@ export async function _finishDrop(group, folderKey, targetPath, pos) {
 }
 
 export function closeRouteConfirmModal() {
-  document.getElementById('route-confirm-modal').classList.remove('open');
+  closeModal('route-confirm-modal');
 }
 
 export async function autoSortFolder(group, folderKey) {
@@ -84,7 +85,7 @@ export async function autoSortFolder(group, folderKey) {
 
   makeBtn('Cancel', 'rcb-cancel', function() {});
 
-  document.getElementById('route-confirm-modal').classList.add('open');
+  openModal('route-confirm-modal');
 }
 
 async function _doReRouteAll(readyJobs, folderKey) {

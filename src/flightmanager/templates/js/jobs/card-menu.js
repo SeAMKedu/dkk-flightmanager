@@ -5,7 +5,7 @@ import { jobApiUrl } from '../core/utils.js';
 import { apiPost } from '../core/api.js';
 import { showError } from '../editor/form-controls.js';
 import { loadJobsList } from './jobs-panel.js';
-import { openMoveModal } from '../panels/modal-utils.js';
+import { openMoveModal, openModal, closeModal } from '../panels/modal-utils.js';
 // Circular — only called at runtime:
 import { openJob } from './job-ops.js';
 import { revealJob, startRename, confirmDeleteJob } from './job-ops.js';
@@ -66,12 +66,12 @@ export async function doMoveJob(j, toFolder) {
 
 export function createFolder() {
   document.getElementById('folder-name-input').value = '';
-  document.getElementById('folder-modal').classList.add('open');
+  openModal('folder-modal');
   setTimeout(function(){ document.getElementById('folder-name-input').focus(); }, 50);
 }
 
 export function closeFolderDialog() {
-  document.getElementById('folder-modal').classList.remove('open');
+  closeModal('folder-modal');
 }
 
 export async function submitFolder() {

@@ -1,6 +1,25 @@
-// ── Shared modal utilities: delete, move ────────────────────────────────────
+// ── Shared modal utilities: open/close, delete, move ────────────────────────
 
 import { apiPost } from '../core/api.js';
+
+// ── The one way a modal is shown or hidden ──────────────────────────────────
+//
+// Every modal is `<div class="modal"><div id="…-card">…</div></div>`; .open
+// drives both the backdrop and the entrance animation (base.css). These two
+// functions exist so no caller pokes at style.display or the class name
+// directly — two modals used to be opened with an inline `style.display =
+// 'flex'`, which bypassed the class entirely and would have skipped the
+// animation. Anything that needs a modal goes through here.
+
+export function openModal(id) {
+  var el = document.getElementById(id);
+  if (el) el.classList.add('open');
+}
+
+export function closeModal(id) {
+  var el = document.getElementById(id);
+  if (el) el.classList.remove('open');
+}
 
 // ── Delete confirm modal ──────────────────────────────────────────────────────
 
@@ -9,10 +28,10 @@ var _deleteCb = null;
 export function openDeleteModal(message, onConfirm) {
   _deleteCb = onConfirm;
   document.getElementById('delete-msg').textContent = message;
-  document.getElementById('delete-modal').classList.add('open');
+  openModal('delete-modal');
 }
 export function closeDeleteModal() {
-  document.getElementById('delete-modal').classList.remove('open');
+  closeModal('delete-modal');
 }
 export function confirmDeleteAction() {
   closeDeleteModal();
@@ -54,11 +73,11 @@ export function openMoveModal(title, metas, onMove) {
   document.getElementById('move-newfolder-input').value = '';
   document.getElementById('move-error').textContent = '';
   document.getElementById('move-error').style.display = 'none';
-  document.getElementById('move-modal').classList.add('open');
+  openModal('move-modal');
 }
 
 export function closeMoveModal() {
-  document.getElementById('move-modal').classList.remove('open');
+  closeModal('move-modal');
 }
 
 export function submitNewFolderMove() {

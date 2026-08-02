@@ -7,7 +7,7 @@ import { defaultJobName, updateFolderHint, updateGsd, setSub, setSimpManual,
          clearPolyEdit, onIdBlur, simpStep, setSimpAuto, scheduleAutoUpdate,
          getParams, showError, clearError, parseIds } from '../editor/form-controls.js';
 import { markDirty, confirmIfDirty, hideConfirmModal } from './dirty-tracking.js';
-import { setJpOpen, toggleJp, loadJobsList } from '../jobs/jobs-panel.js';
+import { setJpOpen, toggleJp, loadJobsList, _jobsCache } from '../jobs/jobs-panel.js';
 import { renderStatus } from '../panels/status-panel.js';
 import { openSettings, closeSettings, discardSettings, saveSettings, cfgSearch, openAbout, closeAbout } from '../panels/settings-panel.js';
 import { _initBaseLayers } from '../map/map-init.js';
@@ -19,7 +19,7 @@ import { openJob, goBackToMap, revealJob, cloneJob, confirmDeleteJob, deleteJob,
          toggleColorPopup, _applyColor, initColorPalette } from '../jobs/job-ops.js';
 import { showFolderOnMap, openMapView, closeMapView, mvOpenJob, mvToggleSkip,
          mvDeleteJob, toggleMvRoute, mvMerge, mvBulkMove, mvBulkDelete, mvClearSel,
-         mvAutoRoute } from '../map/map-view.js';
+         mvAutoRoute, lastFolder } from '../map/map-view.js';
 import { toggleJobSelection, clearSelection, openMergeModal, closeMergeModal, submitMerge } from '../jobs/multi-select.js';
 import { closeCardMenu, createFolder, closeFolderDialog, submitFolder, showMoveMenu, doMoveJob } from '../jobs/card-menu.js';
 import { autoSortFolder, closeRouteConfirmModal } from '../jobs/drag-reorder.js';
@@ -179,9 +179,24 @@ async function init() {
   renderStatus(null);
   focusArea();
   setJpOpen(localStorage.getItem('jp-open') !== 'false');
-  loadJobsList();
+  await loadJobsList();
+  _restoreLastView();
   _initEventStream();
   checkStaleJobs();
+}
+
+// Open where the user left off: the map for the folder they were last working
+// in. With an output dir full of jobs, landing in a blank new-job editor every
+// time means a click to get out of it. A first run has nothing to put on a map,
+// so it falls through to the editor the app has always started in — which is
+// also the right screen when the answer is "make your first job".
+function _restoreLastView() {
+  if (!_jobsCache.length) return;
+  var want = lastFolder();
+  // The folder may have been renamed or deleted since it was recorded; an
+  // unknown one falls back to the root map rather than an empty view.
+  var known = want && _jobsCache.some(function(j) { return (j.folder || null) === want; });
+  openMapView(known ? want : null, {instant: true});
 }
 
 init();

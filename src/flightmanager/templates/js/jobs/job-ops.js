@@ -19,13 +19,16 @@ import { restoreTplSettings } from '../panels/tpl-modal.js';
 import { hideExtModifiedNotice } from '../core/event-stream.js';
 // Circular — only called at runtime:
 import { startPreview } from '../editor/preview-runner.js';
-import { closeMapView, getMvMode, openMapView } from '../map/map-view.js';
+import { closeMapView, getMvMode, openMapView, rememberFolder } from '../map/map-view.js';
 import { cancelEdit } from '../editor/polygon-edit.js';
 import { _clearTakeoff, _renderTakeoffMarker } from '../editor/takeoff.js';
 
 export function openJob(path) {
   if (st.isRunning) return;
   if (getMvMode()) closeMapView();
+  // Opening a job counts as working in its folder, so a reload lands back on
+  // that folder's map rather than wherever the last map view happened to be.
+  rememberFolder(path.includes('/') ? path.split('/')[0] : null);
   confirmIfDirty(function() { st.mv.fromEditor = true; _doOpenJob(path); });
 }
 

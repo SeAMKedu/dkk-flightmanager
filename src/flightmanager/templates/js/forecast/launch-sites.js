@@ -14,10 +14,13 @@
 // exactly where you launch each job.
 //
 // Hovering a dot/circle reveals the smallest enclosing circle over the site's
-// survey polygons (crosshair at its centre) and fills the fixed bottom-left
-// **announcement box** with everything: the member jobs plus the Flyk fields
-// (centre coords, diameter/radius, max altitude, up-rounded duration). A white
-// dotted connector links the box to the hovered marker (drawn beneath it).
+// survey polygons (crosshair at its centre) and fills the **announcement box**
+// with everything: the member jobs plus the Flyk fields (centre coords,
+// diameter/radius, max altitude, up-rounded duration). The box places itself
+// beside the hovered marker the way the job popup does, but light rather than
+// dark and offset rather than tip-attached, with a white dotted connector
+// spanning the gap — so when a job popup is open too, the two read as separate
+// things instead of one stack of panels.
 // Clicking an aggregate dot selects all of that site's jobs; clicking a single
 // high-zoom circle selects just that job.
 
@@ -68,12 +71,59 @@ function _rangeLabel(s) {
 
 // ── Announcement box ─────────────────────────────────────────────────────────
 
+var BOX_GAP_PX = 18;           // clearance between the hovered marker and the box
+
 function _ensurePanel(map) {
   if (_panel) return _panel;
   _panel = document.createElement('div');
   _panel.id = 'ls-announce';
   map.getContainer().appendChild(_panel);
   return _panel;
+}
+
+// Place the box beside the hovered marker under the same rules as the job popup
+// (map-view.js:_mvPlaceHoverPopup): flip to the other side rather than leave the
+// map, and stay clear of the forecast bar and battery timeline. It is *offset*
+// from the marker rather than tip-attached, and the dotted connector spans the
+// gap — that gap is what keeps the light launch-site box from reading as a
+// second job popup when both are open at once.
+function _placeAnnounce(map, anchorLatLng) {
+  if (!_panel) return;
+  var size = map.getSize();
+  var pt = map.latLngToContainerPoint(anchorLatLng);
+  var w = _panel.offsetWidth, h = _panel.offsetHeight;
+
+  var x = pt.x + BOX_GAP_PX;
+  if (x + w > size.x - 8) x = pt.x - BOX_GAP_PX - w;          // no room right → left
+  x = Math.min(Math.max(x, 8), Math.max(8, size.x - w - 8));
+
+  // Horizontal overlap decides whether the bars actually constrain us, so the
+  // limits are computed after x is final (same ordering as the job popup).
+  var mapRect = map.getContainer().getBoundingClientRect();
+  var topLimit = 8, bottomLimit = size.y - 8;
+  var bar = document.getElementById('forecast-bar');
+  if (bar && bar.offsetWidth) {
+    var br = bar.getBoundingClientRect();
+    if (x + w > br.left - mapRect.left && x < br.right - mapRect.left) {
+      topLimit = Math.max(topLimit, br.bottom - mapRect.top + 6);
+    }
+  }
+  var bt = document.getElementById('battery-timeline');
+  if (bt && bt.offsetWidth && bt.style.display !== 'none') {
+    var tr = bt.getBoundingClientRect();
+    if (x + w > tr.left - mapRect.left && x < tr.right - mapRect.left) {
+      bottomLimit = Math.min(bottomLimit, tr.top - mapRect.top - 6);
+    }
+  }
+
+  var y = pt.y - BOX_GAP_PX - h;                              // above the marker
+  if (y < topLimit) {
+    var below = pt.y + BOX_GAP_PX;
+    y = (below + h <= bottomLimit) ? below : Math.max(topLimit, bottomLimit - h);
+  }
+
+  _panel.style.left = Math.round(x) + 'px';
+  _panel.style.top = Math.round(y) + 'px';
 }
 
 function _showAnnounce(map, s) {
@@ -107,7 +157,7 @@ function _hideAnnounce() {
   if (_panel) _panel.classList.remove('show');
 }
 
-// ── Box → dot connector (faint dotted line, beneath the dots) ─────────────────
+// ── Box placement + box → dot connector (dotted line, beneath the dots) ──────
 
 function _ensureConnector(map) {
   if (!map.getPane('lsLine')) {
@@ -128,29 +178,38 @@ function _ensureConnector(map) {
   return _connector;
 }
 
-function _boxCornerLatLng(map) {
+// Nearest point on the box's rect to the marker, so the connector meets whichever
+// edge or corner faces it after _placeAnnounce's flips.
+function _boxAnchorLatLng(map, anchorLatLng) {
   if (!_panel) return null;
   var mr = map.getContainer().getBoundingClientRect();
   var br = _panel.getBoundingClientRect();
-  // Top-right corner of the box, in container pixels → a (moving) lat/lng.
-  return map.containerPointToLatLng([br.right - mr.left, br.top - mr.top]);
+  var pt = map.latLngToContainerPoint(anchorLatLng);
+  var x = Math.min(Math.max(pt.x, br.left - mr.left), br.right - mr.left);
+  var y = Math.min(Math.max(pt.y, br.top - mr.top), br.bottom - mr.top);
+  return map.containerPointToLatLng([x, y]);
 }
 
-function _showConnector(map, dotLatLng) {
+// Pin the box beside a marker and draw the connector to it. Both are re-derived
+// on pan/zoom: the box is positioned in *container* pixels, so the marker slides
+// under it as the map moves and the placement (and the line's endpoint on the
+// box) has to be recomputed each frame.
+function _pinBoxTo(map, dotLatLng) {
   _ensureConnector(map);
   _connectorHalo.addTo(map);            // halo first so the white dashes sit on top
   _connector.addTo(map);
   var update = function () {
-    var corner = _boxCornerLatLng(map);
-    if (corner) { _connectorHalo.setLatLngs([dotLatLng, corner]); _connector.setLatLngs([dotLatLng, corner]); }
+    _placeAnnounce(map, dotLatLng);
+    var a = _boxAnchorLatLng(map, dotLatLng);
+    if (a) { _connectorHalo.setLatLngs([dotLatLng, a]); _connector.setLatLngs([dotLatLng, a]); }
   };
   update();
   if (_moveHandler) map.off('move zoom', _moveHandler);
-  _moveHandler = update;                // box is screen-fixed → recompute its latlng on pan/zoom
+  _moveHandler = update;
   map.on('move zoom', _moveHandler);
 }
 
-function _hideConnector(map) {
+function _unpinBox(map) {
   if (_moveHandler) { map.off('move zoom', _moveHandler); _moveHandler = null; }
   if (_connectorHalo) map.removeLayer(_connectorHalo);
   if (_connector) map.removeLayer(_connector);
@@ -214,14 +273,14 @@ function _showSite(s, anchorLatLng) {
     iconSize: [14, 14], iconAnchor: [7, 7],
   });
   L.marker(c, { icon: cross, interactive: false }).addTo(_hoverGroup);
-  _showAnnounce(_map, s);
-  _showConnector(_map, anchorLatLng);
+  _showAnnounce(_map, s);               // content first — placement measures the box
+  _pinBoxTo(_map, anchorLatLng);
 }
 
 function _clearSite() {
   if (_hoverGroup) _hoverGroup.clearLayers();
   _hideAnnounce();
-  _hideConnector(_map);
+  _unpinBox(_map);
 }
 
 // Re-draw the current sites for the current zoom into _group (cleared first).
@@ -325,7 +384,7 @@ export function launchSiteNavPoints(selectedPaths) {
 export function clearLaunchSites(map) {
   var m = map || _map;
   if (_renderHandler && m) { m.off('zoomend', _renderHandler); _renderHandler = null; }
-  if (m) _hideConnector(m);
+  if (m) _unpinBox(m);
   _hideAnnounce();
   if (_group && m) m.removeLayer(_group);
   _group = null; _hoverGroup = null; _sites = null;

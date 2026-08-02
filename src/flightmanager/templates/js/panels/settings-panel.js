@@ -1,6 +1,7 @@
 // ── Settings panel ────────────────────────────────────────────────────────────
 
 import { apiGet, apiPatch, ApiError } from '../core/api.js';
+import { openModal, closeModal } from './modal-utils.js';
 
 var _cfgSections   = [];   // [{id, label, fields:[...]}]
 var _cfgValues     = {};   // key → current (possibly edited) value
@@ -377,8 +378,7 @@ function _renderStats(data) {
 }
 
 export async function openAbout() {
-  var modal = document.getElementById('about-modal');
-  modal.style.display = 'flex';
+  openModal('about-modal');
   try {
     var d = await apiGet('/api/version');
     document.getElementById('about-version').textContent = 'v' + d.version;
@@ -389,5 +389,5 @@ export async function openAbout() {
 }
 
 export function closeAbout() {
-  document.getElementById('about-modal').style.display = 'none';
+  closeModal('about-modal');
 }

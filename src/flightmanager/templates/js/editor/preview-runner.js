@@ -102,15 +102,18 @@ function showPg(on, pct, msg) {
 }
 function showToast(title, pct, msg) {
   var t = document.getElementById('toast');
-  t.style.display = 'block';
+  t.classList.add('show');
   if (title) document.getElementById('ttitle').textContent = title;
   document.getElementById('tfill').style.width = (pct||0) + '%';
   document.getElementById('tmsg').textContent = msg || '';
 }
+function hideToast() {
+  document.getElementById('toast').classList.remove('show');
+}
 function finishRun() {
   st.isRunning = false;
   // xb state is owned by each completion callback (onPreviewDone/onSaveDone/onErr)
-  document.getElementById('toast').style.display = 'none';
+  hideToast();
   showPg(false, 0, '');
   if (st._pendingPreview) { st._pendingPreview = false; startPreview(); }
 }
@@ -118,8 +121,27 @@ function onErr(msg) {
   console.error('[err]', msg);
   finishRun();
   xbUpdate();
-  document.getElementById('toast').style.display = 'none';
+  hideToast();
   showError(msg);
+}
+
+// A finished save otherwise announced itself only by the Save button going
+// disabled (it is not dirty any more) — a 40%-opacity fade is easy to miss, and
+// the button is already green, so a plain colour flash would say nothing. Swap
+// the label for a beat instead. Timer-guarded so two saves in a row can't leave
+// the button stuck reading "Saved".
+var _savedTimer = null;
+function flashSaved() {
+  var b = document.getElementById('xb');
+  if (!b) return;
+  clearTimeout(_savedTimer);
+  if (!b.dataset.label) b.dataset.label = b.textContent;
+  b.textContent = '✓ Saved';
+  b.classList.add('saved');
+  _savedTimer = setTimeout(function() {
+    b.classList.remove('saved');
+    b.textContent = b.dataset.label;
+  }, 1100);
 }
 
 // ── Save completion callback ──────────────────────────────────────────────────
@@ -130,6 +152,7 @@ async function onSaveDone(payload) {
   st._ownSavedJob = st._activeJob;
   st._dirty = false;
   xbUpdate();
+  flashSaved();
   if (payload.stats) {
     st._waypointMode = !!payload.stats.waypoint_mode;
     renderStatus(payload.stats);

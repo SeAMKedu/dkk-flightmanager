@@ -8,6 +8,8 @@ import { showError, updateFolderHint } from '../editor/form-controls.js';
 import { toggleJobSelection, selectOnly, selectRange, selectJobs, deselectJobs,
          clearSelection, refreshSelection, _selectedJobs } from './multi-select.js';
 import { toggleCardMenu } from './card-menu.js';
+import { pumpMapResize } from '../map/map-init.js';
+import { mvSetHoverStyle } from '../map/map-view.js';   // runtime-only (circular)
 import { openJob } from './job-ops.js';
 
 var _jpOpen = localStorage.getItem('jp-open') !== 'false';
@@ -51,18 +53,64 @@ export function visibleJobs() {
     .filter(Boolean);
 }
 
+// #jp.closed's margin-left transition in jobs.css — keep the two in step.
+var JP_SLIDE_MS = 200;
+
 export function setJpOpen(open) {
   _jpOpen = open;
   localStorage.setItem('jp-open', open ? 'true' : 'false');
   document.getElementById('jp').classList.toggle('closed', !open);
   document.getElementById('jp-tog').innerHTML = open ? '&#9664;' : '&#9654;';
   document.getElementById('jp-tog').title = open ? 'Hide jobs panel' : 'Show jobs panel';
+  pumpMapResize(JP_SLIDE_MS);   // the 260 px slide resizes the map container
 }
 export function toggleJp() { setJpOpen(!_jpOpen); }
 
 document.getElementById('jp-filter').addEventListener('input', function() {
   renderJobsList(_jobsGroups);
 });
+
+// ── Hover link between the list and the map ─────────────────────────────────
+//
+// The jobs panel stays visible over the map view, so with fifty polygons on
+// screen "which card is that shape" is a constant question. Pointing at either
+// half now lights up the other. Both directions are hover-only: the highlight
+// never touches the selection, and pointing at a polygon deliberately does not
+// scroll the list — a list that jumped under the cursor on every polygon the
+// mouse crossed would be worse than the question it answers.
+//
+// Delegated rather than per-card, because the cards are rebuilt wholesale on
+// every save, rename and job event; _hoverPath tracks the current card so
+// moving *within* one card doesn't re-fire.
+var _hoverPath = null;
+
+function _hoverEnter(path) {
+  if (_hoverPath === path) return;
+  if (_hoverPath) mvSetHoverStyle(_hoverPath, false);
+  _hoverPath = path;
+  if (path) mvSetHoverStyle(path, true);
+}
+
+document.getElementById('jp-list').addEventListener('mouseover', function(e) {
+  if (!st._mvMode) return;                      // no polygons drawn in editor mode
+  var card = e.target.closest && e.target.closest('.jcard');
+  _hoverEnter(card ? card.dataset.path : null);
+});
+document.getElementById('jp-list').addEventListener('mouseleave', function() {
+  _hoverEnter(null);
+});
+
+/**
+ * Light up one job's card — called by the map when a polygon is hovered.
+ * Every other card is cleared in the same pass, so `(null, false)` is also the
+ * blanket reset used when the map view closes and no stale card can be left lit.
+ */
+export function setCardHoverLink(path, on) {
+  var list = document.getElementById('jp-list');
+  Array.from(list.querySelectorAll('.jcard')).forEach(function(c) {
+    c.classList.toggle('hover-link', !!on && c.dataset.path === path);
+  });
+}
 
 export async function loadJobsList() {
   try {
@@ -83,8 +131,19 @@ export async function loadJobsList() {
   } catch(e) { console.error('[loadJobsList]', e); }
 }
 
+// The list is rebuilt from scratch on every save, rename, colour change, delete
+// and job SSE event. Restoring scrollTop across the rebuild is what stops the
+// panel snapping back to the top each time — with a hundred jobs, renaming one
+// near the bottom otherwise loses your place on every keystroke's save. The
+// browser clamps the value on its own when the new list is shorter (a filter).
 function renderJobsList(groups) {
   var list = document.getElementById('jp-list');
+  var scroll = list.scrollTop;
+  _renderJobsList(list, groups);
+  list.scrollTop = scroll;
+}
+
+function _renderJobsList(list, groups) {
   var filter = (document.getElementById('jp-filter').value || '').toLowerCase();
   list.innerHTML = '';
 

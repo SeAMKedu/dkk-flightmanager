@@ -236,13 +236,17 @@ export function rtkPopupHtml(folder, refLatLng) {
   }).sort(function (a, b) { return a.d - b.d; });
   var inRange = ranked.filter(function (r) { return r.d <= data.circle_radius_km; }).slice(0, 3);
   var show = inRange.length ? inRange : ranked.slice(0, 1);
-  var parts = show.map(function (r) {
-    return '<span style="white-space:nowrap">'
-      + '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:'
-      + r.s.color + ';margin-right:3px;vertical-align:baseline"></span>'
-      + escHtml(r.s.mountpoint) + ' ' + r.d.toFixed(1) + ' km</span>';
-  });
-  return '<div class="mv-tt-flight" title="RTK base stations (' +
+  // One station per row, under a rotated "RTK" label. The old inline `·` list
+  // wrapped wherever it ran out of width, so the first station sat on the "RTK:"
+  // line and the rest landed at a different indent. The three grid columns put
+  // every dot, name and distance on its own axis however many stations there are.
+  var rows = show.map(function (r) {
+    return '<span class="mv-tt-rtk-dot" style="background:' + r.s.color + '"></span>'
+      + '<span class="mv-tt-rtk-name">' + escHtml(r.s.mountpoint) + '</span>'
+      + '<span class="mv-tt-rtk-dist">' + r.d.toFixed(1) + ' km</span>';
+  }).join('');
+  return '<div class="mv-tt-rtk" title="RTK base stations (' +
     (inRange.length ? 'within ' + Math.round(data.circle_radius_km) + ' km' : 'nearest') + ')">'
-    + 'RTK: ' + parts.join('<span style="color:#475569"> · </span>') + '</div>';
+    + '<span class="mv-tt-rtk-label">RTK</span>'
+    + '<div class="mv-tt-rtk-list">' + rows + '</div></div>';
 }

@@ -8,7 +8,7 @@ import { showError } from '../editor/form-controls.js';
 import { loadJobsList, _jobsCache } from './jobs-panel.js';
 import { _selectedJobs, _selectedMeta, clearSelection, openMergeModal } from './multi-select.js';
 import { closeCardMenu } from './card-menu.js';
-import { openDeleteModal, openMoveModal } from '../panels/modal-utils.js';
+import { openDeleteModal, openMoveModal, openModal, closeModal } from '../panels/modal-utils.js';
 import { clearActiveJob } from './job-ops.js';
 // Circular — only called at runtime:
 import { getMvMode, mvMerge, mvBulkMove, mvBulkDelete } from '../map/map-view.js';
@@ -189,7 +189,6 @@ export async function openGoogleMaps() {
 var _exportRouteExampleJob = null;  // first selected job, for the live filename preview
 
 export async function exportRoute() {
-  var modal = document.getElementById('export-route-modal');
   var desc  = document.getElementById('export-route-desc');
   var err   = document.getElementById('export-route-error');
   var n = _selectedJobs.size;
@@ -206,7 +205,7 @@ export async function exportRoute() {
   document.getElementById('export-route-numbered').checked = true;
   document.getElementById('export-route-prefix').value = '';
   document.getElementById('export-route-suffix').value = '';
-  modal.classList.add('open');
+  openModal('export-route-modal');
   setTimeout(function(){ document.getElementById('export-route-dest').focus(); }, 50);
 
   _exportRouteExampleJob = null;
@@ -238,7 +237,7 @@ export function updateExportRouteExample() {
 }
 
 export function closeExportRouteModal() {
-  document.getElementById('export-route-modal').classList.remove('open');
+  closeModal('export-route-modal');
 }
 
 export async function submitExportRoute() {

@@ -19,7 +19,10 @@
    not select under a shift-click range. */
 .jcard{background:#1e293b;border:1px solid #334155;border-radius:5px;margin-bottom:5px;display:flex;align-items:center;gap:0;cursor:pointer;transition:border-color .12s,background .12s;overflow:visible;position:relative;user-select:none;-webkit-user-select:none}
 .jcard:hover{border-color:#475569;background:#263548}
-.jcard.active{border-color:#3b82f6;border-left:3px solid #3b82f6;display:flex}
+/* The accent bar is the same ::before overlay .selected uses (see below), not a
+   fatter border-left: growing the border from 1px to 3px shifted the whole
+   card's contents 2px sideways every time a job was opened. */
+.jcard.active{border-color:#3b82f6;display:flex}
 .jcard.failed{opacity:.55}
 .jcard-thumb{width:48px;height:48px;flex-shrink:0;display:flex;align-items:center;justify-content:center;padding:3px;background:#0f172a;border-radius:4px 0 0 4px;overflow:hidden}
 .jcard-thumb svg{width:42px;height:42px;border-radius:3px}
@@ -58,7 +61,11 @@
    selected card still reads as selected next to the blue "open job" border. */
 .jcard.selected{border-color:#3b82f6;background:#1e3a68}
 .jcard.selected:hover{border-color:#60a5fa;background:#24457a}
-.jcard.selected::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:#3b82f6;border-radius:4px 0 0 4px}
+/* Hovering this job's polygon on the map reads exactly like hovering the card
+   itself, so the link needs no vocabulary of its own. */
+.jcard.hover-link{border-color:#475569;background:#263548}
+.jcard.selected.hover-link{border-color:#60a5fa;background:#24457a}
+.jcard.selected::before,.jcard.active::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:#3b82f6;border-radius:4px 0 0 4px}
 .jcard.selected .jcard-name{color:#fff}
 .jcard.selected .jcard-meta{color:#93b4e0}
 .jcard.selected .jcard-drag{color:#60a5fa}
@@ -139,8 +146,6 @@
 .jfolder-autosort-btn:hover{color:#94a3b8;border-color:#475569}
 .jfolder-jobs{padding-left:8px}
 .jfolder-jobs.hidden{display:none}
-#export-route-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#export-route-modal.open{display:flex}
 #export-route-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:340px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #export-route-form{padding:12px 14px 14px;display:flex;flex-direction:column;gap:6px}
 #export-route-form p{font-size:11px;color:#64748b;margin:0}
@@ -152,8 +157,6 @@
 .export-route-row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #export-route-example{font-size:11px;color:#64748b;font-family:monospace;background:#0f172a;border:1px solid #334155;border-radius:4px;padding:5px 7px;margin-top:2px;overflow-wrap:anywhere}
 #export-route-submit{margin-top:4px;background:#16a34a;color:#fff;font-size:12px;font-weight:700}
-#folder-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#folder-modal.open{display:flex}
 #folder-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:320px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #folder-form{padding:12px 14px 14px;display:flex;flex-direction:column;gap:6px}
 #folder-form label{font-size:11px;font-weight:500;color:#94a3b8;margin-bottom:1px}
@@ -161,8 +164,6 @@
 #folder-form input:focus{border-color:#3b82f6}
 #folder-submit{margin-top:4px;background:#16a34a;color:#fff;font-size:12px;font-weight:700}
 #folder-submit:hover{background:#15803d}
-#batch-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#batch-modal.open{display:flex}
 #batch-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:420px;max-width:95vw;max-height:90vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 .batch-hdr{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 8px;border-bottom:1px solid #334155}
 .batch-hdr span{font-size:13px;font-weight:700;color:#f8fafc}
@@ -201,8 +202,6 @@
 .bres-icon{font-size:10px;flex-shrink:0;width:12px}
 .bres-id{font-family:monospace;flex:1;overflow:hidden;text-overflow:ellipsis}
 .bres-reason{font-size:9px;color:#64748b;flex-shrink:0;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#merge-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#merge-modal.open{display:flex}
 #merge-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:340px;padding:16px;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #merge-card h3{font-size:13px;font-weight:700;color:#f8fafc;margin-bottom:12px}
 #merge-card label{font-size:11px;color:#94a3b8;display:block;margin-bottom:3px}
@@ -215,8 +214,6 @@
 #merge-submit:hover{background:#2563eb}
 #merge-cancel{background:#334155;color:#f8fafc;border:none;border-radius:4px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;flex:1}
 #merge-cancel:hover{background:#475569}
-#route-confirm-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#route-confirm-modal.open{display:flex}
 #route-confirm-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:300px;max-width:95vw;padding:16px;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #route-confirm-card h3{font-size:13px;font-weight:700;color:#f8fafc;margin-bottom:8px}
 #route-confirm-desc{font-size:11px;color:#94a3b8;margin-bottom:12px;line-height:1.5}
@@ -232,8 +229,6 @@
 .rcb-cancel:hover{color:#94a3b8;background:#1e293b}
 
 /* ── delete / move modals ─────────────────────────────────────────────────── */
-#delete-modal,#move-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#delete-modal.open,#move-modal.open{display:flex}
 #delete-card,#move-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:300px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #delete-body{padding:14px 16px}
 #delete-msg{font-size:12px;color:#94a3b8;line-height:1.5;margin:0}
@@ -260,8 +255,6 @@
 .adv-dot{display:inline-block;background:#7c3aed;color:#fff;font-size:8px;font-weight:700;letter-spacing:.03em;padding:1px 4px;border-radius:10px;line-height:1.5}
 
 /* ── Template Settings modal ──────────────────────────────────────────────── */
-#tpl-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#tpl-modal.open{display:flex}
 #tpl-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:360px;max-width:95vw;max-height:90vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 .tpl-hdr{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 0;flex-shrink:0}
 .tpl-hdr span{font-size:13px;font-weight:700;color:#f8fafc}

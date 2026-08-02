@@ -1,6 +1,7 @@
 // ── Template Settings modal: Capture / Safety / Terrain tabs ─────────────────
 
 import { markDirty } from '../core/dirty-tracking.js';
+import { openModal, closeModal } from './modal-utils.js';
 
 var _defaults = {
   overlap_front_pct: 80,
@@ -54,11 +55,11 @@ export function initTplModal() {
 }
 
 export function openTplModal() {
-  _el('tpl-modal').classList.add('open');
+  openModal('tpl-modal');
 }
 
 export function closeTplModal() {
-  _el('tpl-modal').classList.remove('open');
+  closeModal('tpl-modal');
 }
 
 export function tplTab(name) {

@@ -18,6 +18,7 @@ import { apiPost } from '../core/api.js';
 import { showError } from '../editor/form-controls.js';
 import { loadJobsList, visibleJobs } from './jobs-panel.js';
 import { rangeSpan } from './list-math.js';
+import { openModal, closeModal } from '../panels/modal-utils.js';
 // Circular — only called at runtime:
 import { getMvMode, mvSetSelStyle, _mvUpdateSelBar } from '../map/map-view.js';
 import { openJob } from './job-ops.js';
@@ -137,12 +138,12 @@ export function openMergeModal() {
   var common = folders.every(function(f){ return f === folders[0]; }) ? folders[0] : '';
   document.getElementById('merge-folder').value = common;
   document.getElementById('merge-del-src').checked = false;
-  document.getElementById('merge-modal').classList.add('open');
+  openModal('merge-modal');
   setTimeout(function(){ document.getElementById('merge-name').focus(); document.getElementById('merge-name').select(); }, 50);
 }
 
 export function closeMergeModal() {
-  document.getElementById('merge-modal').classList.remove('open');
+  closeModal('merge-modal');
 }
 
 export async function submitMerge() {

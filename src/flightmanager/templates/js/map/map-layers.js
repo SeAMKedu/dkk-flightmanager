@@ -202,7 +202,7 @@ export function renderMap(data) {
               var ctxNote = p.context_only ? ' <small style="color:#94a3b8">(nearby)</small>' : '';
               return '<b>'+p.name+'</b>'+ctxNote+'<br>'+p.r+altLine+nestLine;
             }).join('<hr style="margin:4px 0">');
-            L.popup().setLatLng(e.latlng).setContent(content).openOn(map);
+            L.popup({className: 'zone-popup'}).setLatLng(e.latlng).setContent(content).openOn(map);
           }
         });
       }
