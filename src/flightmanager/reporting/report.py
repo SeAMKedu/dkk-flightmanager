@@ -446,8 +446,8 @@ def _job_overlays(rd: dict) -> dict:
 def _card_header(pdf: FPDF, params: dict, manifest: dict, stats: dict):
     """Title + ready/review badge across the top of the card."""
     name = params.get("job_name") or manifest.get("job_name") or "job"
-    so = params.get("sort_order")
-    title = f"#{so + 1}  {name}" if so is not None else name
+    ri = params.get("route_index")
+    title = f"#{ri}  {name}" if ri is not None else name
 
     pdf.set_xy(MARGIN, MARGIN)
     pdf.set_font("Helvetica", "B", 15)
@@ -904,7 +904,7 @@ def _clip_card(params: dict, manifest: dict) -> dict:
     return {
         "path": params.get("path") or params.get("job_name") or "job",
         "name": params.get("job_name") or manifest.get("job_name") or "job",
-        "sort_order": params.get("sort_order"),
+        "route_index": params.get("route_index"),
         "skipped": params.get("skipped", False),
         "takeoff_point_4326": params.get("takeoff_point_4326"),
         "_geometry": card_polygon(params),
@@ -937,13 +937,11 @@ def _circle_extent(center: list, radius_m: float) -> list:
 
 
 def _sorted_routable(cards: list[dict]) -> list[dict]:
-    r = [c for c in cards if c.get("takeoff_point_4326") and not c.get("skipped")]
-    r.sort(
-        key=lambda c: (
-            c.get("sort_order") if c.get("sort_order") is not None else 1e9,
-            c.get("name") or "",
-        )
-    )
+    """Cards with a ranked ``route_index`` (precomputed upstream by
+    ``job_store.attach_route_index``), sorted by it — the same rank shown on the
+    map/list, so PDF numbers never diverge from them."""
+    r = [c for c in cards if c.get("route_index") is not None]
+    r.sort(key=lambda c: c["route_index"])
     return r
 
 
@@ -1064,7 +1062,7 @@ def _flow_job_table(  # noqa: C901
             if tab:
                 _section_tab(pdf, **tab)
             y = _header(MARGIN + 4)
-        ri = (c.get("sort_order") + 1) if c.get("sort_order") is not None else "-"
+        ri = c.get("route_index") if c.get("route_index") is not None else "-"
         status = (
             "review"
             if c.get("needs_review")

@@ -153,8 +153,12 @@
         <label>Drone</label>
         <select id="dsel"></select>
         <label>Height (m AGL)</label>
-        <input type="number" id="hgt" min="20" max="120" step="1" value="60">
-        <div class="gsd-row">GSD: <span id="gsdv">—</span> cm/px</div>
+        <div class="simp-row">
+          <button class="simp-pill" id="hgt-auto-btn" onclick="autoHeight()"
+                  title="Highest height whose keep-out coverage loss stays within budget">Auto</button>
+          <input type="number" id="hgt" min="20" max="120" step="1" value="60" style="flex:1;min-width:0">
+        </div>
+        <div class="gsd-row">GSD: <span id="gsdv">—</span> cm/px<span id="hgt-auto-note"></span></div>
         <label>Warning radius (m) <span id="warn-radius-hint" style="font-weight:400;color:#94a3b8;cursor:default" title="3× flight height">3:1</span></label>
         <input type="number" id="warn-radius" min="0" max="2000" step="10" value="180">
         <label>Route angle (°)</label>
@@ -253,7 +257,6 @@
       <button class="sel-action" onclick="exportRoute()">Export Route</button>
       <span class="mv-sep"></span>
       <button class="sel-action" id="mv-autoroute-btn" onclick="mvAutoRoute()">Auto route</button>
-      <button class="sel-action" onclick="routeRename()">Route rename</button>
       <span class="mv-sep"></span>
       <button class="sel-action" id="mv-merge-btn" onclick="unifiedMerge()">Merge</button>
       <button class="sel-action" id="mv-move-btn" onclick="unifiedBulkMove()">Move</button>
@@ -366,7 +369,7 @@
 </div>
 
 
-<div id="merge-modal">
+<div id="merge-modal" class="modal">
   <div id="merge-card">
     <h3>Merge Jobs</h3>
     <div id="merge-sources" style="font-size:10px;color:#64748b;margin-bottom:10px"></div>
@@ -385,7 +388,7 @@
   </div>
 </div>
 
-<div id="batch-modal">
+<div id="batch-modal" class="modal">
   <div id="batch-card">
     <div id="batch-form">
       <div class="batch-hdr">
@@ -438,7 +441,7 @@
   </div>
 </div>
 
-<div id="folder-modal">
+<div id="folder-modal" class="modal">
   <div id="folder-card">
     <div class="batch-hdr">
       <span>New Folder</span>
@@ -453,7 +456,7 @@
   </div>
 </div>
 
-<div id="export-route-modal">
+<div id="export-route-modal" class="modal">
   <div id="export-route-card">
     <div class="batch-hdr">
       <span>Export Route</span>
@@ -463,6 +466,23 @@
       <p id="export-route-desc">Copies .kmz and homes KML for all route jobs to a folder on disk.</p>
       <label>Destination folder</label>
       <input type="text" id="export-route-dest" placeholder="~/Desktop/route" autocomplete="off">
+      <label>Date prefix (blank = none)</label>
+      <input type="text" id="export-route-date" placeholder="YYYYMMDD" maxlength="8" autocomplete="off" oninput="updateExportRouteExample()">
+      <label class="export-route-chk-row">
+        <input type="checkbox" id="export-route-numbered" checked onchange="updateExportRouteExample()">
+        Number by flight order
+      </label>
+      <div class="export-route-row2">
+        <div>
+          <label>Prefix</label>
+          <input type="text" id="export-route-prefix" placeholder="" autocomplete="off" oninput="updateExportRouteExample()">
+        </div>
+        <div>
+          <label>Suffix</label>
+          <input type="text" id="export-route-suffix" placeholder="" autocomplete="off" oninput="updateExportRouteExample()">
+        </div>
+      </div>
+      <div id="export-route-example"></div>
       <div id="export-route-error" style="display:none;color:#f87171;font-size:11px;margin-top:4px"></div>
       <button id="export-route-submit" onclick="submitExportRoute()">Export</button>
     </div>
@@ -489,7 +509,7 @@
   </div>
 </div>
 
-<div id="confirm-modal">
+<div id="confirm-modal" class="modal">
   <div id="confirm-card">
     <div id="confirm-msg"></div>
     <div class="btn-pair">
@@ -499,7 +519,7 @@
   </div>
 </div>
 
-<div id="route-confirm-modal">
+<div id="route-confirm-modal" class="modal">
   <div id="route-confirm-card">
     <h3>Route positions exist</h3>
     <p id="route-confirm-desc"></p>
@@ -507,7 +527,7 @@
   </div>
 </div>
 
-<div id="delete-modal">
+<div id="delete-modal" class="modal">
   <div id="delete-card">
     <div class="batch-hdr">
       <span>Delete</span>
@@ -521,7 +541,7 @@
   </div>
 </div>
 
-<div id="move-modal">
+<div id="move-modal" class="modal">
   <div id="move-card">
     <div class="batch-hdr">
       <span id="move-title">Move to Folder</span>
@@ -540,21 +560,7 @@
   </div>
 </div>
 
-<div id="route-rename-modal">
-  <div id="route-rename-card">
-    <div class="batch-hdr">
-      <span>Route Rename</span>
-      <button class="batch-close" onclick="closeRouteRenameModal()">&#10005;</button>
-    </div>
-    <div id="route-rename-body"><p id="route-rename-msg"></p></div>
-    <div id="route-rename-footer">
-      <button id="route-rename-confirm-btn" onclick="confirmRouteRenameAction()">Rename</button>
-      <button class="cancel-btn" onclick="closeRouteRenameModal()">Cancel</button>
-    </div>
-  </div>
-</div>
-
-<div id="tpl-modal">
+<div id="tpl-modal" class="modal">
   <div id="tpl-card">
     <div class="tpl-hdr">
       <span>Template Settings</span>
@@ -630,7 +636,7 @@
   </div>
 </div>
 
-<div id="about-modal">
+<div id="about-modal" class="modal">
   <div id="about-card">
     <div id="about-name">dkk-flightmanager</div>
     <div id="about-version">v—</div>
@@ -647,6 +653,9 @@
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
-<script type="module" src="/static/js/core/main.js"></script>
+<!-- Content-versioned: the {{ asset_token }} segment changes whenever any
+     template/JS file does, so caches cannot serve a stale module graph.
+     Relative imports inherit the token from this URL. -->
+<script type="module" src="/static/v/{{ asset_token }}/js/core/main.js"></script>
 </body>
 </html>

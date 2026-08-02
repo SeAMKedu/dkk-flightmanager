@@ -118,6 +118,11 @@ _FIELD_META: dict[str, dict[str, Any]] = {
         "unit": "%",
         "description": "If the keep-out buffer removes more than this percentage of the survey area, the job is flagged for review.",
     },
+    "home_safety.auto_height_budget_pct": {
+        "label": "Auto height loss budget",
+        "unit": "%",
+        "description": "The editor's Auto height button picks the highest height whose keep-out coverage loss stays at or below this. Keep it well below the review threshold above. Lower = fly lower and keep more of the field; higher = fly higher and finish faster.",
+    },
     # ── Polygon ───────────────────────────────────────────────────────────────
     "polygon.edge_buffer_m": {
         "label": "Edge buffer",

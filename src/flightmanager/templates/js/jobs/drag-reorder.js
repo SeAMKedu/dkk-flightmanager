@@ -4,23 +4,31 @@ import { st } from '../core/state.js';
 import { jobApiUrl } from '../core/utils.js';
 import { apiPost, apiPatch } from '../core/api.js';
 import { loadJobsList } from './jobs-panel.js';
+import { reorderBlock, greedyTSP, greedyTSPContinue } from './list-math.js';
+import { openModal, closeModal } from '../panels/modal-utils.js';
 // Circular — only called at runtime:
 import { _mvRefreshRouteData, getMvMode } from '../map/map-view.js';
 
 export async function _finishDrop(group, folderKey, targetPath, pos) {
+  // The drag payload is the whole selection (restricted to this folder's
+  // routable jobs by jobs-panel's dragstart), so one drop moves N jobs as a
+  // contiguous block.
+  var dragPaths = st.drag.paths || (st.drag.path ? [st.drag.path] : []);
+  if (!dragPaths.length) return;
+  var dragged = new Set(dragPaths);
+
   var readyJobs = (group.jobs || []).filter(function(j){ return j.takeoff_point_4326 && !j.skipped; });
-  var paths = readyJobs.map(function(j){ return j.path; });
 
-  var dragPath = st.drag.path;
+  // Only already-routed jobs participate in reordering, except the dragged ones:
+  // dragging an unrouted job into the route is the explicit gesture that routes
+  // it (at the drop position). Other unrouted jobs stay unrouted — otherwise any
+  // drag would silently assign every unrouted job an index from its arbitrary
+  // saved-at list position.
+  var routedJobs = readyJobs.filter(function(j){ return j.sort_order != null || dragged.has(j.path); });
+  var ordered = routedJobs.map(function(j){ return j.path; });
 
-  if (targetPath) {
-    var fromIdx = paths.indexOf(dragPath);
-    var toIdx = paths.indexOf(targetPath);
-    if (fromIdx === -1 || toIdx === -1) return;
-    paths.splice(fromIdx, 1);
-    toIdx = paths.indexOf(targetPath);
-    paths.splice(pos === 'before' ? toIdx : toIdx + 1, 0, dragPath);
-  }
+  var paths = reorderBlock(ordered, dragPaths, targetPath, pos);
+  if (!paths) return;  // dropped on itself / unknown target
 
   try {
     await apiPost('/api/jobs/reorder', {paths: paths});
@@ -29,55 +37,8 @@ export async function _finishDrop(group, folderKey, targetPath, pos) {
   } catch(e) { console.error('[reorder]', e); }
 }
 
-function _haversineDeg(lat1, lng1, lat2, lng2) {
-  var R = 6371000;
-  var dLat = (lat2 - lat1) * Math.PI / 180;
-  var dLng = (lng2 - lng1) * Math.PI / 180;
-  var a = Math.sin(dLat/2)*Math.sin(dLat/2)
-    + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)
-    * Math.sin(dLng/2)*Math.sin(dLng/2);
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-}
-
-function _greedyTSP(pts) {
-  if (pts.length <= 1) return pts.slice();
-  var remaining = pts.slice();
-  remaining.sort(function(a, b) {
-    return b.lat !== a.lat ? b.lat - a.lat : a.lng - b.lng;
-  });
-  var route = [remaining.shift()];
-  while (remaining.length) {
-    var last = route[route.length - 1];
-    var bestDist = Infinity, bestIdx = 0;
-    for (var i = 0; i < remaining.length; i++) {
-      var d = _haversineDeg(last.lat, last.lng, remaining[i].lat, remaining[i].lng);
-      if (d < bestDist) { bestDist = d; bestIdx = i; }
-    }
-    route.push(remaining.splice(bestIdx, 1)[0]);
-  }
-  return route;
-}
-
-function _greedyTSPContinue(pts, anchorLat, anchorLng) {
-  if (!pts.length) return [];
-  var remaining = pts.slice();
-  var route = [];
-  var curLat = anchorLat, curLng = anchorLng;
-  while (remaining.length) {
-    var bestDist = Infinity, bestIdx = 0;
-    for (var i = 0; i < remaining.length; i++) {
-      var d = _haversineDeg(curLat, curLng, remaining[i].lat, remaining[i].lng);
-      if (d < bestDist) { bestDist = d; bestIdx = i; }
-    }
-    var next = remaining.splice(bestIdx, 1)[0];
-    route.push(next);
-    curLat = next.lat; curLng = next.lng;
-  }
-  return route;
-}
-
 export function closeRouteConfirmModal() {
-  document.getElementById('route-confirm-modal').classList.remove('open');
+  closeModal('route-confirm-modal');
 }
 
 export async function autoSortFolder(group, folderKey) {
@@ -124,7 +85,7 @@ export async function autoSortFolder(group, folderKey) {
 
   makeBtn('Cancel', 'rcb-cancel', function() {});
 
-  document.getElementById('route-confirm-modal').classList.add('open');
+  openModal('route-confirm-modal');
 }
 
 async function _doReRouteAll(readyJobs, folderKey) {
@@ -132,7 +93,7 @@ async function _doReRouteAll(readyJobs, folderKey) {
     var tp = j.takeoff_point_4326;
     return {path: j.path, lat: tp[1], lng: tp[0]};
   });
-  var sorted = _greedyTSP(pts);
+  var sorted = greedyTSP(pts);
   var paths = sorted.map(function(p){ return p.path; });
   try {
     await apiPost('/api/jobs/reorder', {paths: paths});
@@ -152,7 +113,7 @@ async function _doRouteRemaining(routed, unrouted, folderKey) {
     var tp = j.takeoff_point_4326;
     return {path: j.path, lat: tp[1], lng: tp[0]};
   });
-  var sorted = _greedyTSPContinue(pts, anchorLat, anchorLng);
+  var sorted = greedyTSPContinue(pts, anchorLat, anchorLng);
 
   try {
     for (var i = 0; i < sorted.length; i++) {

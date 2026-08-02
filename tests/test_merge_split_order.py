@@ -1,7 +1,7 @@
-"""Unit tests for _open_sort_order_slot (merge/split flight-order placement)."""
+"""Unit tests for open_sort_order_slot (merge/split flight-order placement)."""
 
 from flightmanager.storage.job_store import load_params, save_params
-from flightmanager.web.routers.management import _open_sort_order_slot
+from flightmanager.storage.job_store import open_sort_order_slot
 
 
 def _make_job(folder_dir, name, sort_order):
@@ -24,7 +24,7 @@ def test_opens_slot_after_and_shifts_later_siblings(tmp_path):
     _make_job(tmp_path, "c", 2)
 
     # Insert right after slot 0 ("a"); b and c shift up by one.
-    slot = _open_sort_order_slot(tmp_path, after=0, exclude=set())
+    slot = open_sort_order_slot(tmp_path, after=0, exclude=set())
 
     assert slot == 1
     assert _so(tmp_path, "a") == 0  # at/below `after` is untouched
@@ -37,7 +37,7 @@ def test_excluded_and_unrouted_jobs_are_untouched(tmp_path):
     _make_job(tmp_path, "keep", 5)  # excluded by name
     _make_job(tmp_path, "unrouted", None)  # no sort_order
 
-    slot = _open_sort_order_slot(tmp_path, after=0, exclude={"keep"})
+    slot = open_sort_order_slot(tmp_path, after=0, exclude={"keep"})
 
     assert slot == 1
     assert _so(tmp_path, "keep") == 5  # excluded -> not shifted
@@ -49,7 +49,7 @@ def test_ignores_dotdirs_and_nonjob_dirs(tmp_path):
     (tmp_path / ".dkk-folder").mkdir()  # dotdir, no job_params.json
     (tmp_path / "stray").mkdir()  # plain dir, no job_params.json
 
-    slot = _open_sort_order_slot(tmp_path, after=0, exclude=set())
+    slot = open_sort_order_slot(tmp_path, after=0, exclude=set())
 
     assert slot == 1
     assert _so(tmp_path, "a") == 2

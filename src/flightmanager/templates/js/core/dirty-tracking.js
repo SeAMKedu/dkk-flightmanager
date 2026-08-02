@@ -2,6 +2,7 @@
 
 import { st } from './state.js';
 import { cancelEdit } from '../editor/polygon-edit.js';
+import { openModal, closeModal } from '../panels/modal-utils.js';
 
 export function xbUpdate() {
   var xb = document.getElementById('xb');
@@ -25,7 +26,7 @@ export function confirmIfDirty(onConfirm) {
   if (!st._dirty && !st.editMode) { onConfirm(); return; }
   document.getElementById('confirm-msg').textContent =
     'You have unsaved changes. Discard them and continue?';
-  document.getElementById('confirm-modal').style.display = 'flex';
+  openModal('confirm-modal');
   document.getElementById('confirm-discard').onclick = function() {
     // Abandon any in-progress polygon edit (no-op if not editing). Without this,
     // an onConfirm that navigates via openMapView would hit its `if (st.editMode)
@@ -36,7 +37,7 @@ export function confirmIfDirty(onConfirm) {
   };
 }
 export function hideConfirmModal() {
-  document.getElementById('confirm-modal').style.display = 'none';
+  closeModal('confirm-modal');
 }
 window.addEventListener('beforeunload', function(e) {
   if (st._dirty) { e.preventDefault(); e.returnValue = ''; }

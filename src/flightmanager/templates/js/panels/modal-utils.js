@@ -1,6 +1,25 @@
-// ── Shared modal utilities: delete, move, route-rename ────────────────────────
+// ── Shared modal utilities: open/close, delete, move ────────────────────────
 
 import { apiPost } from '../core/api.js';
+
+// ── The one way a modal is shown or hidden ──────────────────────────────────
+//
+// Every modal is `<div class="modal"><div id="…-card">…</div></div>`; .open
+// drives both the backdrop and the entrance animation (base.css). These two
+// functions exist so no caller pokes at style.display or the class name
+// directly — two modals used to be opened with an inline `style.display =
+// 'flex'`, which bypassed the class entirely and would have skipped the
+// animation. Anything that needs a modal goes through here.
+
+export function openModal(id) {
+  var el = document.getElementById(id);
+  if (el) el.classList.add('open');
+}
+
+export function closeModal(id) {
+  var el = document.getElementById(id);
+  if (el) el.classList.remove('open');
+}
 
 // ── Delete confirm modal ──────────────────────────────────────────────────────
 
@@ -9,10 +28,10 @@ var _deleteCb = null;
 export function openDeleteModal(message, onConfirm) {
   _deleteCb = onConfirm;
   document.getElementById('delete-msg').textContent = message;
-  document.getElementById('delete-modal').classList.add('open');
+  openModal('delete-modal');
 }
 export function closeDeleteModal() {
-  document.getElementById('delete-modal').classList.remove('open');
+  closeModal('delete-modal');
 }
 export function confirmDeleteAction() {
   closeDeleteModal();
@@ -54,11 +73,11 @@ export function openMoveModal(title, metas, onMove) {
   document.getElementById('move-newfolder-input').value = '';
   document.getElementById('move-error').textContent = '';
   document.getElementById('move-error').style.display = 'none';
-  document.getElementById('move-modal').classList.add('open');
+  openModal('move-modal');
 }
 
 export function closeMoveModal() {
-  document.getElementById('move-modal').classList.remove('open');
+  closeModal('move-modal');
 }
 
 export function submitNewFolderMove() {
@@ -76,27 +95,4 @@ export function submitNewFolderMove() {
       if (e.status === 409) { _ok(); return; }  // folder already exists is fine
       errEl.textContent = e.detail || ('Failed: ' + e.message); errEl.style.display = 'block';
     });
-}
-
-// ── Route rename confirm modal ─────────────────────────────────────────────────
-
-var _routeRenameCb = null;
-
-export function openRouteRenameModal(n, onConfirm) {
-  _routeRenameCb = onConfirm;
-  var today = new Date();
-  var dd = today.getFullYear().toString()
-    + String(today.getMonth() + 1).padStart(2, '0')
-    + String(today.getDate()).padStart(2, '0');
-  document.getElementById('route-rename-msg').textContent =
-    'Rename ' + n + ' job' + (n !== 1 ? 's' : '') + ' with date prefix ' + dd + '?';
-  document.getElementById('route-rename-modal').classList.add('open');
-}
-export function closeRouteRenameModal() {
-  document.getElementById('route-rename-modal').classList.remove('open');
-}
-export function confirmRouteRenameAction() {
-  closeRouteRenameModal();
-  var fn = _routeRenameCb; _routeRenameCb = null;
-  if (fn) fn();
 }

@@ -145,6 +145,38 @@ class FlightConfig(BaseModel):
 # always hold 30 m.  Floor applied by AppConfig.resolve_home_buffer_m().
 A2_MIN_SEPARATION_M = 30.0
 
+# EU open category hard ceiling (AGL).  Flying above it is not forbidden outright
+# -- it needs an authorisation -- so exceeding it is a review flag, not an error.
+EU_OPEN_CATEGORY_MAX_AGL_M = 120.0
+
+
+def height_review_reasons(config: "AppConfig") -> list[str]:
+    """Review reasons for a flight height above its ceilings.
+
+    ``flight.max_height_agl_m`` used to be silently raised to whatever height was
+    requested, which made it a setting that constrained nothing -- and nothing
+    else in the codebase ever read it, so a 300 m job passed every gate.  It is
+    now left alone and checked here instead.  These are flags rather than hard
+    errors on purpose: a pilot may legitimately fly higher with an authorisation,
+    so the job is marked for human review rather than refused.
+    """
+    # Not flight.derived_flight_height_m — that one is hardcoded to the M3E
+    # constants for backward compatibility and would misreport any other drone.
+    height_m = config.active_drone().height_from_gsd(config.flight.target_gsd_cm)
+    reasons: list[str] = []
+    if height_m > EU_OPEN_CATEGORY_MAX_AGL_M:
+        reasons.append(
+            f"Flight height {height_m:.0f} m AGL exceeds the "
+            f"{EU_OPEN_CATEGORY_MAX_AGL_M:.0f} m EU open-category limit "
+            f"— requires an authorisation"
+        )
+    elif height_m > config.flight.max_height_agl_m:
+        reasons.append(
+            f"Flight height {height_m:.0f} m AGL is above the configured "
+            f"ceiling of {config.flight.max_height_agl_m:.0f} m"
+        )
+    return reasons
+
 
 class HomeSafetyConfig(BaseModel):
     operating_subcategory: Literal["A2", "A3"] = "A2"
@@ -188,6 +220,15 @@ class HomeSafetyConfig(BaseModel):
     vlos_range_m: float = Field(default=300.0, gt=0)
     offset_enabled: bool = True
     max_area_loss_pct: float = Field(default=30.0, ge=0, le=100)
+    # Coverage-loss budget for the editor's Auto height button: the highest
+    # height whose keep-out loss stays at or below this.  Deliberately NOT
+    # max_area_loss_pct -- that is the *review* threshold (loss above it flags
+    # the job needs_review), so using it as the target would make Auto hand back
+    # a height that trips the job's own safety gate.  This is a "how much of the
+    # field am I willing to give up for a faster flight" knob; measured on a
+    # field with houses along one edge, 30 % gave 63 m (losing 29.7 % of the
+    # field) whereas 5-10 % gave 35-43 m, matching what the pilot picks by hand.
+    auto_height_budget_pct: float = Field(default=10.0, ge=0, le=100)
 
     @property
     def resolved_include_buffer_m(self) -> float:
@@ -540,6 +581,133 @@ class AppConfig(BaseModel):
             else self.active_drone().height_from_gsd(self.flight.target_gsd_cm)
         )
         return max(A2_MIN_SEPARATION_M, height_m)
+
+
+def apply_template_settings(cfg: AppConfig, ts: dict) -> None:  # noqa: C901
+    """Apply a template_settings dict (overlaps, safety, advanced mode) to *cfg* in-place."""
+    if ts.get("overlap_front_pct") is not None:
+        cfg.flight.overlap_front_pct = int(ts["overlap_front_pct"])
+    if ts.get("overlap_side_pct") is not None:
+        cfg.flight.overlap_side_pct = int(ts["overlap_side_pct"])
+    if ts.get("takeoff_security_height_m") is not None:
+        cfg.flight.takeoff_security_height_m = float(ts["takeoff_security_height_m"])
+    if ts.get("rth_height_m") is not None:
+        cfg.flight.rth_height_m = float(ts["rth_height_m"])
+    if ts.get("rc_lost_action") is not None:
+        cfg.flight.rc_lost_action = str(ts["rc_lost_action"])
+    if ts.get("finish_action") is not None:
+        cfg.flight.finish_action = str(ts["finish_action"])
+    cfg.flight.advanced_mode = bool(ts.get("advanced_mode", False))
+    if ts.get("adv_min_height_m") is not None:
+        cfg.flight.adv_min_height_m = float(ts["adv_min_height_m"])
+    if ts.get("adv_max_height_m") is not None:
+        cfg.flight.adv_max_height_m = float(ts["adv_max_height_m"])
+    if ts.get("adv_powerline_clearance_m") is not None:
+        cfg.flight.adv_powerline_clearance_m = float(ts["adv_powerline_clearance_m"])
+    if ts.get("adv_slope_f") is not None:
+        cfg.flight.adv_slope_f = float(ts["adv_slope_f"])
+    if ts.get("adv_min_dip_m") is not None:
+        cfg.flight.adv_min_dip_m = float(ts["adv_min_dip_m"])
+
+
+def apply_config_overrides(  # noqa: C901
+    cfg: AppConfig,
+    *,
+    drone: str | None = None,
+    height_m: float | None = None,
+    subcategory: str | None = None,
+    offset_m: float | None = None,
+    simplify: str | float | None = None,
+    keepout: bool | None = None,
+    preview_radius_m: float | None = None,
+    speed_ms: float | None = None,
+    home_buffer_m: float | None = None,
+    homes_distance_m: float | None = None,
+    template_settings: dict | None = None,
+    strict: bool = False,
+    resolve_home_buffer: bool = True,
+) -> AppConfig:
+    """Apply per-job overrides to *cfg* in-place — the one implementation shared
+    by the web API, the MCP server and the CLI.
+
+    ``home_buffer_m`` is an explicit override and wins over derivation; otherwise
+    the effective A2 keep-out is re-resolved *last*, after the GSD and
+    advanced-mode fields are final, so A2 resolves against the height the drone
+    actually flies near buildings.
+
+    With ``strict`` a bad *subcategory* or *simplify* raises :class:`ValueError`
+    (CLI semantics); without it they are coerced — bad subcategory ignored, bad
+    simplify falls back to auto (API semantics). An unknown *drone* always
+    raises :class:`ValueError`.
+    """
+    if drone:
+        cfg.set_active_drone(drone)  # ValueError on unknown profile
+
+    if height_m is not None:
+        active = cfg.active_drone()
+        cfg.flight.target_gsd_cm = active.gsd_from_height(height_m)
+        # Deliberately does NOT raise max_height_agl_m to fit the request. It
+        # used to, which made the ceiling meaningless (any height lifted it) —
+        # heights above it are flagged by height_review_reasons() instead.
+
+    if subcategory:
+        sub = subcategory.upper()
+        if sub in ("A2", "A3"):
+            cfg.home_safety.operating_subcategory = sub
+        elif strict:
+            raise ValueError("subcategory must be A2 or A3")
+
+    if offset_m is not None:
+        cfg.polygon.survey_offset_m = offset_m
+
+    if simplify is not None:
+        _apply_simplify_spec(cfg, simplify, strict=strict)
+
+    if keepout is not None:
+        cfg.home_safety.offset_enabled = keepout
+
+    if preview_radius_m is not None:
+        cfg.home_safety.preview_radius_m = preview_radius_m
+
+    if speed_ms is not None and speed_ms > 0:
+        cfg.flight.auto_flight_speed_ms = speed_ms
+
+    if homes_distance_m is not None:
+        cfg.home_safety.home_include_buffer_m = homes_distance_m
+
+    # None = leave template fields (incl. advanced_mode) untouched; an empty
+    # dict means "no template" and resets advanced_mode (UI semantics).
+    if template_settings is not None:
+        apply_template_settings(cfg, template_settings)
+
+    if home_buffer_m is not None:
+        cfg.home_safety.home_buffer_m = home_buffer_m
+    elif resolve_home_buffer:
+        cfg.home_safety.home_buffer_m = cfg.resolve_home_buffer_m()
+
+    return cfg
+
+
+def _apply_simplify_spec(cfg: AppConfig, simplify: str | float, strict: bool) -> None:
+    """Apply a simplify spec — ``"auto"`` or a tolerance in metres."""
+    if isinstance(simplify, str) and simplify.lower() == "auto":
+        cfg.polygon.simplify_mode = "auto"
+        return
+    try:
+        tol = float(simplify)
+    except (ValueError, TypeError):
+        if strict:
+            raise ValueError(
+                "simplify must be 'auto' or a non-negative number"
+            ) from None
+        cfg.polygon.simplify_mode = "auto"
+        return
+    if tol < 0:
+        if strict:
+            raise ValueError("simplify must be 'auto' or a non-negative number")
+        tol = 0.0
+    cfg.polygon.simplify_mode = "fixed"
+    cfg.polygon.simplify_tolerance_m = tol
 
 
 def load_config(path: Path | str = "config.toml") -> AppConfig:

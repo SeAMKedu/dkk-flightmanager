@@ -22,13 +22,14 @@ from pydantic import BaseModel
 
 import flightmanager.web._server_state as _st
 from flightmanager.storage.job_store import (
-    best_polygon,
+    job_centroids,
     load_params,
     params_from_manifest,
-    refresh_status,
     resolve_folder_dir,
     resolve_job_dir,
+    route_indices,
     scan_jobs,
+    scan_stale_jobs,
 )
 
 router = APIRouter()
@@ -97,6 +98,21 @@ def _load_job_entry(output_dir: Path, path: str) -> dict | None:
     return {"params": params, "manifest": manifest}
 
 
+def _attach_route_indices(output_dir: Path, entries: list[dict]) -> None:
+    """Stamp each entry's ``params`` with its global ``route_index`` (in place).
+
+    One :func:`scan_jobs` pass covers every entry's folder, so a partial
+    selection (e.g. a report over just a few paths) still gets the *global*
+    rank within its folder — not a rank recomputed over the subset, which would
+    desync the PDF's numbering from the map/list. report.py reads
+    ``params["route_index"]`` rather than deriving it itself.
+    """
+    paths = [e["params"]["path"] for e in entries]
+    idx = route_indices(output_dir, paths)
+    for e in entries:
+        e["params"]["route_index"] = idx.get(e["params"]["path"])
+
+
 @router.get("/api/jobs/{path:path}/report.pdf")
 async def job_report(path: str, basemap: str = "mml"):
     """One-page PDF flight card for a job. Registered before ``/api/jobs/{path:path}``."""
@@ -108,6 +124,7 @@ async def job_report(path: str, basemap: str = "mml"):
     entry = _load_job_entry(output_dir, path)
     if entry is None:
         raise HTTPException(404, detail=f"Job '{path}' not found")
+    _attach_route_indices(output_dir, [entry])
     pdf = await asyncio.to_thread(
         report.render_job_report,
         _st.config,
@@ -150,6 +167,7 @@ async def report_start(body: dict):
     entries = [e for p in paths if (e := _load_job_entry(output_dir, p))]
     if not entries:
         raise HTTPException(404, detail="No jobs found for the given paths")
+    _attach_route_indices(output_dir, entries)
 
     basemap = body.get("basemap", "mml")
     folder = body.get("folder")
@@ -254,28 +272,10 @@ def _resolve_centroids(folder: str | None, paths: str | None):
 
     Centroids are (lat, lon) of each job's best polygon; root jobs when neither given.
     """
-    from shapely.geometry import shape
-
     output_dir = Path(_st.config.output.output_dir).resolve()
-    if paths:
-        wanted = [p for p in paths.split(",") if p.strip()]
-        job_dirs = [resolve_job_dir(output_dir, p)[2] for p in wanted]
-    else:
-        job_dirs = []
-        for group in scan_jobs(output_dir):
-            if folder is not None and group["name"] != folder:
-                continue
-            for card in group["jobs"]:
-                job_dirs.append(resolve_job_dir(output_dir, card["path"])[2])
+    wanted = [p for p in paths.split(",") if p.strip()] if paths else None
     folder_dir = resolve_folder_dir(output_dir, folder)
-
-    centroids: list[tuple[float, float]] = []
-    for jd in job_dirs:
-        geom = best_polygon(jd)
-        if geom:
-            c = shape(geom).centroid
-            centroids.append((c.y, c.x))
-    return centroids, folder_dir
+    return job_centroids(output_dir, folder=folder, paths=wanted), folder_dir
 
 
 @router.get("/api/forecast")
@@ -310,32 +310,9 @@ async def refresh_scan(folder: str | None = None):
     from flightmanager.storage.manifest import PIPELINE_VERSION
 
     output_dir = Path(_st.config.output.output_dir).resolve()
-    stale: list[dict] = []
-    for group in scan_jobs(output_dir):
-        if folder is not None and group["name"] != folder:
-            continue
-        for card in group["jobs"]:
-            if card.get("untouched"):
-                continue
-            _, _, job_dir = resolve_job_dir(output_dir, card["path"])
-            manifest_path = job_dir / "manifest.json"
-            if not manifest_path.exists():
-                continue
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            status = refresh_status(manifest, _st.config.cache, PIPELINE_VERSION)
-            if status["needs_refresh"]:
-                stale.append(
-                    {
-                        "path": card["path"],
-                        "name": card["name"],
-                        "folder": card["folder"],
-                        "reasons": status["reasons"],
-                        "missing_tiles": status["missing_tiles"],
-                    }
-                )
+    stale = scan_stale_jobs(
+        output_dir, _st.config.cache, PIPELINE_VERSION, folder=folder
+    )
     return {"pipeline_version": PIPELINE_VERSION, "stale": stale}
 
 

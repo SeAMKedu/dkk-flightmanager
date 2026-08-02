@@ -99,17 +99,12 @@ class LaunchSite:
 
 
 def _routable(cards: list[dict]) -> list[dict]:
-    """Jobs eligible for a launch site: a takeoff point and not skipped."""
-    out = [c for c in cards if c.get("takeoff_point_4326") and not c.get("skipped")]
-    # Flight order: explicit sort_order first (ascending), then name. Mirrors the
-    # ordering used by the map-view route layer and KML export.
-    out.sort(
-        key=lambda c: (
-            0 if c.get("sort_order") is not None else 1,
-            c.get("sort_order") if c.get("sort_order") is not None else 0,
-            c.get("name") or c.get("job_name") or "",
-        )
-    )
+    """Jobs eligible for a launch site: a ranked ``route_index`` (precomputed
+    upstream by ``job_store.attach_route_index`` — a takeoff point, not skipped,
+    an explicit sort_order). Sorted by that rank, the single flight-order truth
+    shared by the map-view route layer, PDF, and KML export."""
+    out = [c for c in cards if c.get("route_index") is not None]
+    out.sort(key=lambda c: c["route_index"])
     return out
 
 
@@ -175,10 +170,7 @@ def _build_site(index: int, members: list[dict]) -> LaunchSite:
         {
             "path": c.get("path") or c.get("name") or "",
             "name": c.get("name") or c.get("job_name") or "job",
-            # Route index shown on the map is 1-based; stored sort_order is 0-based.
-            "route_index": (c.get("sort_order") + 1)
-            if c.get("sort_order") is not None
-            else None,
+            "route_index": c.get("route_index"),
             "takeoff_4326": c.get("takeoff_point_4326"),
         }
         for c in members

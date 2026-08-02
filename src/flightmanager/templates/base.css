@@ -3,10 +3,20 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;height:1
 #hdr{background:#1e293b;color:#f8fafc;padding:9px 14px;display:flex;align-items:center;gap:10px;flex-shrink:0}
 #hdr h1{font-size:14px;font-weight:700;letter-spacing:-.01em}
 #main{display:flex;flex:1;overflow:hidden}
-#sb{width:300px;background:#f8fafc;border-right:1px solid #e2e8f0;overflow-y:auto;padding:8px 7px;flex-shrink:0;display:flex;flex-direction:column;gap:7px}
+#sb{width:300px;background:#f8fafc;border-right:1px solid #e2e8f0;overflow-y:auto;padding:8px 7px;flex-shrink:0;display:flex;flex-direction:column;gap:7px;transition:margin-left .18s ease}
+/* The sidebar is a column flex container, so its sections default to
+   flex-shrink:1: on a short viewport (or any browser zoom) flexbox squashed
+   them to fit instead of overflowing, .sec's overflow:hidden clipped the
+   controls inside, and #sb's overflow-y:auto never engaged because
+   scrollHeight stayed equal to clientHeight. Pinning the children stops the
+   squash, so the sidebar actually scrolls. */
+#sb > *{flex-shrink:0}
 #mc{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;position:relative}
 #map{flex:1;z-index:0}
 #sp{position:absolute;bottom:0;left:0;right:0;z-index:100;background:#f8fafc;border-top:1px solid #e2e8f0;padding:10px 12px;box-shadow:0 -2px 12px rgba(0,0,0,.08);display:none}
+/* Runs when status-panel.js flips sp-visible, so the flight-ready block rises
+   into place instead of appearing under the map in one frame. */
+@keyframes sp-rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 .sp-body{display:flex;gap:14px;align-items:flex-start}
 .sp-metrics{flex-shrink:0}
 .sec{background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px}
@@ -17,7 +27,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;height:1
 .sec-hdr h3{margin-bottom:0}
 .sec-chev{font-size:11px;color:#94a3b8;display:inline-block;transition:transform .2s ease;line-height:1}
 .sec.is-coll.collapsed .sec-chev{transform:rotate(-90deg)}
-.sec-body{overflow:hidden;max-height:600px;padding:0 10px 8px;transition:max-height .22s ease,padding-bottom .22s ease}
+/* max-height only exists to give the collapse something to animate; it must stay
+   far above any real section height or overflow:hidden silently clips the
+   controls (the Flight section is ~300px today). */
+.sec-body{overflow:hidden;max-height:2000px;padding:0 10px 8px;transition:max-height .22s ease,padding-bottom .22s ease}
 .sec.is-coll.collapsed .sec-body{max-height:0;padding-bottom:0}
 label{display:block;font-size:11px;font-weight:500;color:#475569;margin-bottom:2px;margin-top:6px}
 label:first-of-type{margin-top:0}
@@ -29,13 +42,31 @@ textarea{resize:vertical;min-height:44px;font-family:monospace;font-size:11px}
 .ck-row{display:flex;align-items:center;gap:6px;font-size:12px;color:#374151;margin-top:7px;cursor:pointer;user-select:none}
 .ck-row input{width:auto;accent-color:#3b82f6;cursor:pointer}
 .btn-pair{display:flex;gap:5px;margin-top:5px}
-button{width:100%;padding:7px 10px;border:none;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;transition:background .12s,opacity .12s}
+button{width:100%;padding:7px 10px;border:none;border-radius:4px;font-size:12px;font-weight:600;cursor:pointer;transition:background .12s,opacity .12s,transform .08s}
 button:disabled{opacity:.4;cursor:not-allowed}
+/* Press feedback. transform doesn't affect layout, so nothing reflows, and the
+   held state reads correctly on the hold-to-repeat steppers. */
+button:not(:disabled):active{transform:translateY(1px)}
+/* Keyboard focus. Inputs have had a focus ring from the start; buttons had
+   none, so tabbing through the UI was invisible. :focus-visible rather than
+   :focus keeps it off for mouse clicks. An outline draws outside the box and is
+   ignored by layout, so nothing reflows, and #3b82f6 reads on both the light
+   sidebar and the dark jobs panel. */
+button:focus-visible{outline:2px solid #3b82f6;outline-offset:2px}
+/* …except where the parent clips (.jmenu and .jcard-thumb are overflow:hidden,
+   the card menu sits flush against its own edges): inset the ring so it isn't
+   sliced off. */
+.jmenu-item:focus-visible,.jcard button:focus-visible{outline-offset:-2px}
 .job-btn-row{display:flex;gap:5px}
 #back-btn{width:34px;flex-shrink:0;background:#e2e8f0;color:#374151;font-size:15px;padding:7px 0}
 #back-btn:not(:disabled):hover{background:#cbd5e1}
 #xb{flex:1;background:#16a34a;color:#fff}
 #xb:not(:disabled):hover{background:#15803d}
+/* The save confirmation beat (preview-runner.js:flashSaved). The id beats
+   button:disabled's opacity, so it stays legible while the button is already
+   back to its disabled resting state. */
+#xb.saved{background:#22c55e;opacity:1;animation:saved-pop .22s ease-out}
+@keyframes saved-pop{0%{transform:scale(.96)}60%{transform:scale(1.03)}100%{transform:none}}
 #job-folder-hint{font-size:10px;color:#94a3b8;margin-top:6px;margin-bottom:-2px;display:none;letter-spacing:.02em}
 #job-folder-hint.has-folder{display:block}
 .rst-btn{background:#7c3aed;color:#fff;font-size:11px}
@@ -65,7 +96,13 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .sval{font-size:13px;font-weight:700;color:#1e293b;line-height:1.3}
 .rlist{flex:1;overflow-y:auto;max-height:110px;border-left:2px solid #fde68a;padding-left:10px;min-width:0}
 .ritem{font-size:11px;color:#92400e;padding:2px 0;line-height:1.4}
-#toast{position:fixed;bottom:14px;right:14px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:10px 13px;box-shadow:0 4px 16px rgba(0,0,0,.12);width:220px;z-index:9999;display:none}
+/* Slides in from the right edge it sits on. It stays display:block and hides via
+   opacity + pointer-events, which is what buys an *exit* animation too — a
+   display:none hide has nothing to animate. Nothing behind it is blocked while
+   it is invisible. */
+#toast{position:fixed;bottom:14px;right:14px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:10px 13px;box-shadow:0 4px 16px rgba(0,0,0,.12);width:220px;z-index:9999;
+  opacity:0;transform:translateX(16px);pointer-events:none;transition:opacity .18s ease,transform .18s ease}
+#toast.show{opacity:1;transform:none}
 #ttitle{font-size:11px;font-weight:700;color:#1e293b;margin-bottom:5px}
 #ttrack{background:#e2e8f0;border-radius:3px;height:6px;overflow:hidden}
 #tfill{background:#3b82f6;height:100%;width:0;transition:width .25s}
@@ -76,9 +113,30 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .bridge-split-btn:hover{background:#2563eb}
 .bridge-cancel-x{display:inline-block;opacity:.6;cursor:pointer;padding:0 4px;font-size:13px;vertical-align:middle}
 .bridge-cancel-x:hover{opacity:1}
-#confirm-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;align-items:center;justify-content:center}
+/* ── Modals ──────────────────────────────────────────────────────────────────
+   Every modal is <div class="modal"><div id="…-card">…</div></div> and is opened
+   by modal-utils.js:openModal(id) adding .open. The backdrop rule used to be
+   copy-pasted per id across three stylesheets (with .55 vs .6 backdrops drifting
+   apart), so the entrance lives here once: backdrop fades, card lifts. A new
+   modal needs no CSS of its own beyond its card. */
+.modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
+.modal.open{display:flex;animation:modal-fade .14s ease-out}
+.modal.open > *{animation:modal-pop .17s cubic-bezier(.2,.8,.3,1)}
+@keyframes modal-fade{from{opacity:0}to{opacity:1}}
+@keyframes modal-pop{from{opacity:0;transform:translateY(8px) scale(.97)}to{opacity:1;transform:none}}
 #confirm-card{background:#fff;border-radius:8px;padding:18px 20px;max-width:340px;width:92%;box-shadow:0 8px 32px rgba(0,0,0,.2)}
 #confirm-msg{font-size:13px;color:#1e293b;margin-bottom:14px;line-height:1.5}
 #confirm-card .btn-pair{display:flex;gap:6px}
 #confirm-discard{background:#dc2626;color:#fff;border:none;border-radius:4px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;flex:1}
 #confirm-cancel{background:#e2e8f0;color:#374151;border:none;border-radius:4px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;flex:1}
+
+/* One global opt-out covering every transition and animation in all four
+   stylesheets, so new motion is honoured automatically rather than needing its
+   own media query. Kept as near-zero durations rather than `none` because
+   transitionend/animationend still have to fire for anything that waits on
+   them. The panel slides collapse to an instant swap; pumpMapResize() still
+   settles Leaflet's size because it always fires a final invalidateSize(). */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important}
+}

@@ -72,6 +72,9 @@ export function onPreviewDone(payload) {
     console.error('[onPreviewDone]', e);
     showError('Render error: ' + e.message);
   }
+  // Auto height depends on the geometry + buildings, so it re-solves once the
+  // preview that produced them has landed (no-op unless the Auto pill is on).
+  import('../editor/auto-height.js').then(function(m){ m.onPreviewSettled(); });
 }
 
 // Convert a GeoJSON geometry (Polygon or MultiPolygon) to an array of L.polygon layers.
@@ -199,7 +202,7 @@ export function renderMap(data) {
               var ctxNote = p.context_only ? ' <small style="color:#94a3b8">(nearby)</small>' : '';
               return '<b>'+p.name+'</b>'+ctxNote+'<br>'+p.r+altLine+nestLine;
             }).join('<hr style="margin:4px 0">');
-            L.popup().setLatLng(e.latlng).setContent(content).openOn(map);
+            L.popup({className: 'zone-popup'}).setLatLng(e.latlng).setContent(content).openOn(map);
           }
         });
       }

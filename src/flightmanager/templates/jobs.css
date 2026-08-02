@@ -15,10 +15,15 @@
 #jp-tog{flex-shrink:0;margin:0;padding:0;width:26px;height:26px;background:#1e293b;border:1px solid #334155;border-radius:4px;color:#64748b;cursor:pointer;font-size:10px;display:flex;align-items:center;justify-content:center;transition:background .12s,color .12s}
 #jp-tog:hover{background:#334155;color:#f8fafc}
 #jp.closed #jp-tog{position:absolute;right:-14px;top:17px;width:14px;height:31.25px;background:#0f172a;border:none;border-radius:0 4px 4px 0;font-size:8px;z-index:10}
-.jcard{background:#1e293b;border:1px solid #334155;border-radius:5px;margin-bottom:5px;display:flex;align-items:center;gap:0;cursor:pointer;transition:border-color .12s,background .12s;overflow:visible;position:relative}
+/* Cards are file-manager rows: click selects, double-click opens — so text must
+   not select under a shift-click range. */
+.jcard{background:#1e293b;border:1px solid #334155;border-radius:5px;margin-bottom:5px;display:flex;align-items:center;gap:0;cursor:pointer;transition:border-color .12s,background .12s;overflow:visible;position:relative;user-select:none;-webkit-user-select:none}
 .jcard:hover{border-color:#475569;background:#263548}
-.jcard.active{border-color:#3b82f6;border-left:3px solid #3b82f6;display:flex}
-.jcard.failed{opacity:.55;cursor:default}
+/* The accent bar is the same ::before overlay .selected uses (see below), not a
+   fatter border-left: growing the border from 1px to 3px shifted the whole
+   card's contents 2px sideways every time a job was opened. */
+.jcard.active{border-color:#3b82f6;display:flex}
+.jcard.failed{opacity:.55}
 .jcard-thumb{width:48px;height:48px;flex-shrink:0;display:flex;align-items:center;justify-content:center;padding:3px;background:#0f172a;border-radius:4px 0 0 4px;overflow:hidden}
 .jcard-thumb svg{width:42px;height:42px;border-radius:3px}
 .jcard-body{flex:1;min-width:0;padding:5px 4px}
@@ -40,7 +45,9 @@
 .jmenu-item.danger{color:#fca5a5}
 .jmenu-item.danger:hover{background:#7f1d1d}
 .jmenu-sub{position:absolute;right:110px;top:0;background:#1e293b;border:1px solid #334155;border-radius:5px;box-shadow:0 4px 16px rgba(0,0,0,.4);z-index:201;min-width:120px;overflow:hidden}
-.jcard-rename-input{background:#0f172a;border:1px solid #3b82f6;border-radius:3px;color:#f8fafc;font-size:11px;font-weight:600;padding:1px 4px;width:100%;outline:none}
+/* The card's user-select:none must not reach the inline rename input, or the
+   name cannot be selected/edited in browsers that inherit it into form fields. */
+.jcard-rename-input{background:#0f172a;border:1px solid #3b82f6;border-radius:3px;color:#f8fafc;font-size:11px;font-weight:600;padding:1px 4px;width:100%;outline:none;user-select:text;-webkit-user-select:text}
 .jcard-del-yes{background:#dc2626;color:#fff;border:none;border-radius:3px;padding:3px 8px;font-size:11px;cursor:pointer;font-weight:600}
 .jcard-del-no{background:#334155;color:#f8fafc;border:none;border-radius:3px;padding:3px 8px;font-size:11px;cursor:pointer;font-weight:600}
 .jcard-drag{cursor:grab;color:#334155;font-size:13px;padding:0 3px;flex-shrink:0;align-self:stretch;display:flex;align-items:center;transition:color .12s;user-select:none}
@@ -48,11 +55,20 @@
 .jcard.drag-over-top{border-top:2px solid #3b82f6}
 .jcard.drag-over-bottom{border-bottom:2px solid #3b82f6}
 .jcard.dragging{opacity:.4}
-.jcard-sel{width:18px;height:100%;flex-shrink:0;display:flex;align-items:center;justify-content:center;padding:0 2px;opacity:0;transition:opacity .12s;cursor:pointer}
-.jcard:hover .jcard-sel,.jcard.selected .jcard-sel{opacity:1}
-.jcard-chk{width:13px;height:13px;accent-color:#3b82f6;cursor:pointer;flex-shrink:0}
-.jcard.selected{border-color:#3b82f6;background:#172035}
-.jcard.selected:hover{background:#172035}
+/* Multi-drag ghost — parked off-screen purely so setDragImage() can read it. */
+.jdrag-ghost{position:absolute;top:-1000px;left:-1000px;background:#1d4ed8;color:#fff;font-size:11px;font-weight:700;padding:4px 9px;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.5);white-space:nowrap}
+/* Selection = highlighted row (no checkbox). Accent bar on the left edge so a
+   selected card still reads as selected next to the blue "open job" border. */
+.jcard.selected{border-color:#3b82f6;background:#1e3a68}
+.jcard.selected:hover{border-color:#60a5fa;background:#24457a}
+/* Hovering this job's polygon on the map reads exactly like hovering the card
+   itself, so the link needs no vocabulary of its own. */
+.jcard.hover-link{border-color:#475569;background:#263548}
+.jcard.selected.hover-link{border-color:#60a5fa;background:#24457a}
+.jcard.selected::before,.jcard.active::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:#3b82f6;border-radius:4px 0 0 4px}
+.jcard.selected .jcard-name{color:#fff}
+.jcard.selected .jcard-meta{color:#93b4e0}
+.jcard.selected .jcard-drag{color:#60a5fa}
 #stale-notice{display:none;background:#1e293b;border:1px solid #fde68a;border-radius:4px;padding:5px 8px;font-size:10px;color:#fde68a;margin-bottom:6px}
 #ext-modified-notice{display:none;align-items:center;gap:5px;background:#1e293b;border:1px solid #7dd3fc;border-radius:4px;padding:4px 8px;font-size:10px;color:#7dd3fc;margin-bottom:6px}
 #ext-modified-notice.visible{display:flex}
@@ -130,17 +146,17 @@
 .jfolder-autosort-btn:hover{color:#94a3b8;border-color:#475569}
 .jfolder-jobs{padding-left:8px}
 .jfolder-jobs.hidden{display:none}
-#export-route-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#export-route-modal.open{display:flex}
 #export-route-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:340px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #export-route-form{padding:12px 14px 14px;display:flex;flex-direction:column;gap:6px}
 #export-route-form p{font-size:11px;color:#64748b;margin:0}
 #export-route-form label{font-size:11px;font-weight:500;color:#94a3b8;margin-bottom:1px}
 #export-route-form input{background:#0f172a;border:1px solid #334155;color:#f8fafc;font-size:12px}
 #export-route-form input:focus{border-color:#3b82f6}
+.export-route-chk-row{display:flex;align-items:center;gap:6px;flex-direction:row;font-size:11px;color:#cbd5e1;cursor:pointer;margin-top:2px}
+.export-route-chk-row input{width:auto}
+.export-route-row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#export-route-example{font-size:11px;color:#64748b;font-family:monospace;background:#0f172a;border:1px solid #334155;border-radius:4px;padding:5px 7px;margin-top:2px;overflow-wrap:anywhere}
 #export-route-submit{margin-top:4px;background:#16a34a;color:#fff;font-size:12px;font-weight:700}
-#folder-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#folder-modal.open{display:flex}
 #folder-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:320px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #folder-form{padding:12px 14px 14px;display:flex;flex-direction:column;gap:6px}
 #folder-form label{font-size:11px;font-weight:500;color:#94a3b8;margin-bottom:1px}
@@ -148,8 +164,6 @@
 #folder-form input:focus{border-color:#3b82f6}
 #folder-submit{margin-top:4px;background:#16a34a;color:#fff;font-size:12px;font-weight:700}
 #folder-submit:hover{background:#15803d}
-#batch-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#batch-modal.open{display:flex}
 #batch-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:420px;max-width:95vw;max-height:90vh;overflow-y:auto;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 .batch-hdr{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 8px;border-bottom:1px solid #334155}
 .batch-hdr span{font-size:13px;font-weight:700;color:#f8fafc}
@@ -188,8 +202,6 @@
 .bres-icon{font-size:10px;flex-shrink:0;width:12px}
 .bres-id{font-family:monospace;flex:1;overflow:hidden;text-overflow:ellipsis}
 .bres-reason{font-size:9px;color:#64748b;flex-shrink:0;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#merge-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#merge-modal.open{display:flex}
 #merge-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:340px;padding:16px;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #merge-card h3{font-size:13px;font-weight:700;color:#f8fafc;margin-bottom:12px}
 #merge-card label{font-size:11px;color:#94a3b8;display:block;margin-bottom:3px}
@@ -202,8 +214,6 @@
 #merge-submit:hover{background:#2563eb}
 #merge-cancel{background:#334155;color:#f8fafc;border:none;border-radius:4px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;flex:1}
 #merge-cancel:hover{background:#475569}
-#route-confirm-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#route-confirm-modal.open{display:flex}
 #route-confirm-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:300px;max-width:95vw;padding:16px;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 #route-confirm-card h3{font-size:13px;font-weight:700;color:#f8fafc;margin-bottom:8px}
 #route-confirm-desc{font-size:11px;color:#94a3b8;margin-bottom:12px;line-height:1.5}
@@ -218,17 +228,13 @@
 .rcb-cancel{background:none;color:#64748b;border:1px solid #334155 !important}
 .rcb-cancel:hover{color:#94a3b8;background:#1e293b}
 
-/* ── delete / move / route-rename modals ─────────────────────────────────── */
-#delete-modal,#move-modal,#route-rename-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#delete-modal.open,#move-modal.open,#route-rename-modal.open{display:flex}
-#delete-card,#move-card,#route-rename-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:300px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
-#delete-body,#route-rename-body{padding:14px 16px}
-#delete-msg,#route-rename-msg{font-size:12px;color:#94a3b8;line-height:1.5;margin:0}
-#delete-footer,#move-footer,#route-rename-footer{padding:10px 14px;border-top:1px solid #334155;display:flex;gap:6px;justify-content:flex-end}
+/* ── delete / move modals ─────────────────────────────────────────────────── */
+#delete-card,#move-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:300px;max-width:95vw;box-shadow:0 8px 32px rgba(0,0,0,.5)}
+#delete-body{padding:14px 16px}
+#delete-msg{font-size:12px;color:#94a3b8;line-height:1.5;margin:0}
+#delete-footer,#move-footer{padding:10px 14px;border-top:1px solid #334155;display:flex;gap:6px;justify-content:flex-end}
 #delete-confirm-btn{background:#dc2626;color:#fff;border:none;border-radius:4px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer}
 #delete-confirm-btn:hover{background:#b91c1c}
-#route-rename-confirm-btn{background:#3b82f6;color:#fff;border:none;border-radius:4px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer}
-#route-rename-confirm-btn:hover{background:#2563eb}
 .cancel-btn{background:none;border:1px solid #334155;border-radius:4px;padding:6px 14px;font-size:12px;font-weight:600;color:#94a3b8;cursor:pointer}
 .cancel-btn:hover{background:#334155;color:#f8fafc}
 #move-folders{max-height:220px;overflow-y:auto;border-top:1px solid #334155}
@@ -249,8 +255,6 @@
 .adv-dot{display:inline-block;background:#7c3aed;color:#fff;font-size:8px;font-weight:700;letter-spacing:.03em;padding:1px 4px;border-radius:10px;line-height:1.5}
 
 /* ── Template Settings modal ──────────────────────────────────────────────── */
-#tpl-modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center}
-#tpl-modal.open{display:flex}
 #tpl-card{background:#1e293b;border:1px solid #334155;border-radius:8px;width:360px;max-width:95vw;max-height:90vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,.5)}
 .tpl-hdr{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 0;flex-shrink:0}
 .tpl-hdr span{font-size:13px;font-weight:700;color:#f8fafc}

@@ -14,8 +14,8 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import flightmanager.web._server_state as _st
@@ -74,14 +74,57 @@ async def _watch_output_dir(output_dir: Path) -> None:
 log = logging.getLogger(__name__)
 
 
+# Rendered UI shell, keyed by asset token (one entry — a new token clears it).
+_ui_cache: dict[str, str] = {}
+
+
+def _asset_token() -> str:
+    """Short content token over every template/JS/CSS file.
+
+    The token is a path segment in the module URLs, so editing *any* JS file
+    changes the URL of the *whole* module graph — relative imports resolve
+    against the importing module's URL, so ``/static/v/<tok>/js/core/main.js``
+    pulls ``/static/v/<tok>/js/map/map-init.js`` and so on.
+
+    That is what makes browser/asset caches stop serving stale modules: with a
+    fixed ``/static/js/...`` path, a cache keyed on URL has no way to know the
+    file changed, and the app would boot a mix of old and new modules — which is
+    exactly the failure this replaced. Because the URL now changes with the
+    content, the versioned responses can also be marked immutable, so caching
+    becomes a win instead of a hazard.
+
+    Hashes file *contents*, not mtimes: a `git checkout` or branch switch
+    rewrites mtimes without changing content, and hashing those would throw away
+    every cached module for no reason. Content hashing also means reverting an
+    edit restores the previous token, so the browser reuses what it already has.
+    Only walked when the page shell is served (~48 files, ~540 KB), never per
+    API call.
+    """
+    import hashlib
+
+    h = hashlib.blake2b(digest_size=8)
+    for p in sorted(_TEMPLATES_DIR.rglob("*")):
+        if p.is_file() and not p.name.startswith("."):
+            h.update(str(p.relative_to(_TEMPLATES_DIR)).encode())
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
 def _load_ui() -> str:
     import jinja2
 
+    token = _asset_token()
+    cached = _ui_cache.get(token)
+    if cached is not None:
+        return cached
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(_TEMPLATES_DIR),
         autoescape=True,
     )
-    return env.get_template("ui.html").render()
+    html = env.get_template("ui.html").render(asset_token=token)
+    _ui_cache.clear()  # only the current token is worth keeping
+    _ui_cache[token] = html
+    return html
 
 
 @asynccontextmanager
@@ -265,6 +308,22 @@ def create_app(config: AppConfig, config_path: str | None = None) -> FastAPI:  #
     app.include_router(insights.router)
     app.include_router(management.router)
     app.include_router(settings.router)
+
+    # Content-versioned assets. The token is ignored when locating the file — it
+    # exists purely to make the URL change whenever any template/JS changes (see
+    # _asset_token). Registered BEFORE the /static mount, which would otherwise
+    # swallow the path and look for a literal "v/<token>/..." directory.
+    @app.get("/static/v/{token}/{path:path}")
+    async def versioned_asset(token: str, path: str):
+        root = _TEMPLATES_DIR.resolve()
+        target = (root / path).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            raise HTTPException(status_code=404, detail="not found")
+        return FileResponse(
+            target,
+            # Safe to cache hard: a content change produces a different URL.
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
 
     app.mount("/static", StaticFiles(directory=_TEMPLATES_DIR), name="static")
 

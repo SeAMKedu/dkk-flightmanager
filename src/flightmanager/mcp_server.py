@@ -22,6 +22,8 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from flightmanager.storage.job_store import ensure_folder_marker
+
 mcp = FastMCP(
     "dkk-flightmanager",
     instructions=(
@@ -31,8 +33,9 @@ mcp = FastMCP(
         "create_batch to create skeleton jobs from parcel/property IDs, "
         "and run_export to run the full pipeline (KMZ + DSM). "
         "To organize a flight route: reorder_route sets the flight sequence, "
-        "route_rename stamps YYYYMMDD-NN- flight-order names, rename_folder names "
-        "the route, and launch_sites reports the resulting drone parking spots. "
+        "rename_folder names the route, and launch_sites reports the resulting "
+        "drone parking spots. Flight-order filename prefixes are applied at "
+        "export time by the export-route dialog, not via job renaming. "
         "Parcel IDs (peruslohkotunnus) are 10-digit numbers. "
         "Property IDs (kiinteistötunnus) look like '214-407-3-22'."
     ),
@@ -111,7 +114,7 @@ def _pipeline_guard():
             )
 
 
-def _prepare_config(  # noqa: C901
+def _prepare_config(
     drone: str | None = None,
     height_m: float | None = None,
     subcategory: str | None = None,
@@ -119,43 +122,25 @@ def _prepare_config(  # noqa: C901
     simplify: str | None = None,
     keepout: bool = True,
     preview_radius_m: float | None = None,
+    speed_ms: float | None = None,
+    template_settings: dict | None = None,
 ):
+    from flightmanager.config import apply_config_overrides
+
     cfg = copy.deepcopy(_config())
-
-    if drone:
-        cfg.set_active_drone(drone)  # ValueError surfaces as a tool error
-
-    if height_m is not None:
-        active = cfg.active_drone()
-        cfg.flight.target_gsd_cm = active.gsd_from_height(height_m)
-        cfg.flight.max_height_agl_m = max(cfg.flight.max_height_agl_m, height_m + 1)
-
-    if subcategory:
-        sub = subcategory.upper()
-        if sub in ("A2", "A3"):
-            cfg.home_safety.operating_subcategory = sub
-            cfg.home_safety.home_buffer_m = cfg.resolve_home_buffer_m()
-
-    if offset_m is not None:
-        cfg.polygon.survey_offset_m = offset_m
-
-    if simplify is not None:
-        if simplify.lower() == "auto":
-            cfg.polygon.simplify_mode = "auto"
-        else:
-            try:
-                tol = float(simplify)
-                cfg.polygon.simplify_mode = "fixed"
-                cfg.polygon.simplify_tolerance_m = max(0.0, tol)
-            except (ValueError, TypeError):
-                cfg.polygon.simplify_mode = "auto"
-
-    cfg.home_safety.offset_enabled = keepout
-
-    if preview_radius_m is not None:
-        cfg.home_safety.preview_radius_m = preview_radius_m
-
-    return cfg
+    # ValueError (e.g. unknown drone) surfaces as a tool error.
+    return apply_config_overrides(
+        cfg,
+        drone=drone,
+        height_m=height_m,
+        subcategory=subcategory,
+        offset_m=offset_m,
+        simplify=simplify,
+        keepout=keepout,
+        preview_radius_m=preview_radius_m,
+        speed_ms=speed_ms,
+        template_settings=template_settings,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -498,92 +483,6 @@ def reorder_route(paths: list[str]) -> str:
 
 
 @mcp.tool()
-def route_rename(paths: list[str], date: str | None = None) -> str:  # noqa: C901
-    """Rename an ordered list of route jobs to YYYYMMDD-NN-base flight names.
-
-    Paths are taken in flight order; NN is the 1-based index (3 digits if >=100
-    jobs). Any existing route prefix is stripped first, so re-running is
-    idempotent. All paths must be in the same folder. Renaming is two-phase
-    (temp names first) so order swaps cannot collide mid-way.
-
-    Args:
-        paths: Ordered list of job paths in flight order.
-        date: 'YYYYMMDD' override; defaults to today (UTC).
-
-    Returns the per-path rename result.
-    """
-    from flightmanager.storage.job_store import (
-        JobRenameError,
-        rename_job_dir,
-        resolve_job_dir,
-        route_rename_name,
-    )
-
-    if not paths:
-        return json.dumps({"ok": True, "renamed": []})
-
-    date_str = (date or "").strip() or datetime.now(timezone.utc).strftime("%Y%m%d")
-    if not (len(date_str) == 8 and date_str.isdigit()):
-        return json.dumps({"error": "date must be 'YYYYMMDD'."})
-
-    output_dir = _output_dir()
-    folder0, _, _ = resolve_job_dir(output_dir, paths[0])
-    total = len(paths)
-    plan: list[tuple[Path, str, str]] = []
-    seen: set[str] = set()
-    for i, p in enumerate(paths, start=1):
-        folder, name, job_dir = resolve_job_dir(output_dir, p)
-        if folder != folder0:
-            return json.dumps({"error": "All paths must be in the same folder."})
-        if not job_dir.is_dir():
-            return json.dumps({"error": f"Job not found: {p}"})
-        if p in seen:
-            return json.dumps({"error": f"Duplicate path: {p}"})
-        seen.add(p)
-        plan.append((job_dir, name, route_rename_name(date_str, i, total, name)))
-
-    batch_dirs = {jd for jd, _, _ in plan}
-    for job_dir, _old, new_name in plan:
-        target = job_dir.parent / new_name
-        if target.exists() and target not in batch_dirs:
-            return json.dumps(
-                {"error": f"Target name '{new_name}' already exists in this folder."}
-            )
-
-    try:
-        staged: dict[int, tuple[Path, str, str]] = {}
-        for idx, (job_dir, old_name, new_name) in enumerate(plan):
-            if new_name == old_name:
-                continue
-            tmp_name = f"__rr_tmp_{idx}__"
-            rename_job_dir(job_dir, old_name, tmp_name, folder0)
-            staged[idx] = (job_dir.parent / tmp_name, tmp_name, new_name)
-
-        renamed: list[dict] = []
-        for idx, (orig_path, (job_dir, old_name, new_name)) in enumerate(
-            zip(paths, plan)
-        ):
-            if idx in staged:
-                tmp_dir, tmp_name, final_name = staged[idx]
-                info = rename_job_dir(tmp_dir, tmp_name, final_name, folder0)
-                info["old_path"] = orig_path
-                info["changed"] = True
-                renamed.append(info)
-            else:
-                renamed.append(
-                    {"old_path": orig_path, "path": orig_path, "changed": False}
-                )
-    except JobRenameError as e:
-        return json.dumps({"error": str(e)})
-
-    return json.dumps(
-        {"ok": True, "date": date_str, "renamed": renamed},
-        ensure_ascii=False,
-        indent=2,
-    )
-
-
-@mcp.tool()
 def rename_folder(name: str, new_name: str) -> str:
     """Rename a group folder (route).
 
@@ -596,9 +495,16 @@ def rename_folder(name: str, new_name: str) -> str:
 
     Returns the new name on success.
     """
-    from flightmanager.storage.job_store import is_folder_dir, resolve_folder_dir
+    from flightmanager.storage.job_store import (
+        UnsafePathError,
+        is_folder_dir,
+        resolve_folder_dir,
+        safe_folder_name,
+    )
 
-    if not new_name.strip() or "/" in new_name or new_name.startswith("."):
+    try:
+        safe_folder_name(new_name.strip())
+    except UnsafePathError:
         return json.dumps({"error": "Invalid folder name."})
     output_dir = _output_dir()
     src_dir = resolve_folder_dir(output_dir, name)
@@ -627,13 +533,20 @@ def create_folder(name: str) -> str:
 
     Returns the folder path on success.
     """
-    if "/" in name or "\\" in name or not name.strip():
+    from flightmanager.storage.job_store import (
+        UnsafePathError,
+        ensure_folder_marker,
+        safe_folder_name,
+    )
+
+    try:
+        safe_folder_name(name.strip())
+    except UnsafePathError:
         return json.dumps(
             {"error": "Folder name must not contain slashes or be blank."}
         )
     folder_dir = _output_dir() / name
-    folder_dir.mkdir(parents=True, exist_ok=True)
-    (folder_dir / ".dkk-folder").touch()
+    ensure_folder_marker(folder_dir)
     return json.dumps({"ok": True, "path": str(folder_dir)})
 
 
@@ -647,20 +560,12 @@ def delete_job(path: str) -> str:
     Returns ok on success, error if the job does not exist.
     The parent folder is removed automatically if it becomes empty after deletion.
     """
-    import shutil
-    from flightmanager.storage.job_store import resolve_job_dir
+    from flightmanager.storage.job_store import JobStoreError, delete_job_dir
 
-    _, _, job_dir = resolve_job_dir(_output_dir(), path)
-    if not job_dir.exists():
-        return json.dumps({"error": f"Job not found: {path}"})
-
-    shutil.rmtree(job_dir)
-
-    parent = job_dir.parent
-    if parent != _output_dir() and parent.exists():
-        remaining = [p for p in parent.iterdir() if p.name != ".dkk-folder"]
-        if not remaining:
-            shutil.rmtree(parent)
+    try:
+        delete_job_dir(_output_dir(), path)
+    except JobStoreError as e:
+        return json.dumps({"error": str(e)})
 
     return json.dumps({"ok": True, "deleted": path})
 
@@ -685,7 +590,7 @@ def _reexport_stored_job(  # noqa: C901
     in one place.
     """
     from flightmanager.pipeline import export_job
-    from flightmanager.storage.job_store import resolve_job_dir
+    from flightmanager.storage.job_store import resolve_job_dir, stored_export_args
 
     folder, name, job_dir = resolve_job_dir(_output_dir(), path)
     if not job_dir.exists():
@@ -699,31 +604,24 @@ def _reexport_stored_job(  # noqa: C901
     except Exception as e:
         raise ValueError(f"Could not read job_params.json: {e}")
 
-    inputs = stored.get("inputs", {})
-    parcel_ids = inputs.get("parcel_ids") or None
-    property_ids = inputs.get("property_ids") or None
-    custom_polygon = stored.get("custom_polygon_4326")
+    args = stored_export_args(stored)
+    parcel_ids = args["parcel_ids"] or None
+    property_ids = args["property_ids"] or None
+    custom_polygon = args["custom_polygon"]
     if not parcel_ids and not property_ids and not custom_polygon:
         raise ValueError("Stored job has no parcel IDs or polygon — cannot re-export.")
 
-    stored_flight = stored.get("flight", {})
-    stored_poly = stored.get("polygon", {})
-    stored_ts = stored.get("template_settings") or {}
-
     cfg = _prepare_config(
-        drone=drone or stored_flight.get("drone"),
-        height_m=height_m if height_m is not None else stored_flight.get("height_m"),
-        subcategory=subcategory or stored_flight.get("subcategory"),
-        offset_m=offset_m if offset_m is not None else stored_poly.get("offset_m"),
-        simplify=simplify or stored_poly.get("simplify"),
-        keepout=keepout if keepout is not None else stored_poly.get("keepout", True),
+        drone=drone or args["drone"],
+        height_m=height_m if height_m is not None else args["height_m"],
+        subcategory=subcategory or args["subcategory"],
+        offset_m=offset_m if offset_m is not None else args["offset_m"],
+        simplify=simplify or args["simplify"],
+        keepout=keepout if keepout is not None else args["keepout"],
+        preview_radius_m=args["preview_radius_m"],
+        speed_ms=args["speed_ms"],
+        template_settings=args["template_settings"] or None,
     )
-
-    # Apply stored template settings (overlap, safety, advanced mode)
-    if stored_ts:
-        from flightmanager.web.routers.execution import _apply_template_settings
-
-        _apply_template_settings(cfg, stored_ts)
 
     cfg.output.output_dir = (
         str(_output_dir() / folder) if folder else str(_output_dir())
@@ -849,41 +747,12 @@ def scan_stale(folder: str | None = None) -> str:
 
     Returns the current pipeline_version and a list of stale jobs with reasons.
     """
-    from flightmanager.storage.job_store import (
-        refresh_status,
-        resolve_job_dir,
-        scan_jobs,
-    )
+    from flightmanager.storage.job_store import scan_stale_jobs
     from flightmanager.storage.manifest import PIPELINE_VERSION
 
-    cfg = _config()
-    output_dir = _output_dir()
-    stale: list[dict] = []
-    for group in scan_jobs(output_dir):
-        if folder is not None and group["name"] != folder:
-            continue
-        for card in group["jobs"]:
-            if card.get("untouched"):
-                continue
-            _, _, job_dir = resolve_job_dir(output_dir, card["path"])
-            manifest_path = job_dir / "manifest.json"
-            if not manifest_path.exists():
-                continue
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            status = refresh_status(manifest, cfg.cache, PIPELINE_VERSION)
-            if status["needs_refresh"]:
-                stale.append(
-                    {
-                        "path": card["path"],
-                        "name": card["name"],
-                        "folder": card["folder"],
-                        "reasons": status["reasons"],
-                        "missing_tiles": status["missing_tiles"],
-                    }
-                )
+    stale = scan_stale_jobs(
+        _output_dir(), _config().cache, PIPELINE_VERSION, folder=folder
+    )
     return json.dumps(
         {
             "pipeline_version": PIPELINE_VERSION,
@@ -1022,38 +891,13 @@ def move_job(path: str, folder: str | None = None) -> str:
 
     Returns the new path on success.
     """
-    import shutil
+    from flightmanager.storage.job_store import JobStoreError, move_job_dir
 
-    from flightmanager.storage.job_store import resolve_folder_dir, resolve_job_dir
-
-    src_folder, name, src_dir = resolve_job_dir(_output_dir(), path)
-    if not src_dir.is_dir():
-        return json.dumps({"error": f"Job not found: {path}"})
-    to_folder = folder or None
-    if to_folder == src_folder:
-        return json.dumps({"ok": True, "path": path, "folder": src_folder})
-    if to_folder:
-        dest_parent = resolve_folder_dir(_output_dir(), to_folder)
-        dest_parent.mkdir(parents=True, exist_ok=True)
-        marker = dest_parent / ".dkk-folder"
-        if not marker.exists():
-            marker.write_text("", encoding="utf-8")
-    else:
-        dest_parent = _output_dir()
-    dest_dir = dest_parent / name
-    if dest_dir.exists():
-        return json.dumps(
-            {"error": f"A job named '{name}' already exists in the target location."}
-        )
-    src_dir.rename(dest_dir)
-    if src_folder:
-        src_parent = _output_dir() / src_folder
-        if src_parent.is_dir():
-            remaining = [d for d in src_parent.iterdir() if not d.name.startswith(".")]
-            if not remaining:
-                shutil.rmtree(src_parent)
-    new_path = f"{to_folder}/{name}" if to_folder else name
-    return json.dumps({"ok": True, "path": new_path, "folder": to_folder})
+    try:
+        result = move_job_dir(_output_dir(), path, folder)
+    except JobStoreError as e:
+        return json.dumps({"error": str(e)})
+    return json.dumps({"ok": True, "path": result["path"], "folder": result["folder"]})
 
 
 @mcp.tool()
@@ -1067,39 +911,13 @@ def clone_job(path: str) -> str:
 
     Returns the new clone path.
     """
-    import shutil
+    from flightmanager.storage.job_store import JobStoreError, clone_job_dir
 
-    from flightmanager.storage.job_store import (
-        load_params,
-        resolve_job_dir,
-        save_params,
-    )
-
-    folder, name, src_dir = resolve_job_dir(_output_dir(), path)
-    if not src_dir.is_dir():
-        return json.dumps({"error": f"Job not found: {path}"})
-    params = load_params(src_dir)
-    if params is None:
-        return json.dumps({"error": f"Job '{path}' has no job_params.json to clone."})
-
-    parent = src_dir.parent
-    base = f"{name}-copy"
-    clone_name = base
-    counter = 2
-    while (parent / clone_name).exists():
-        clone_name = f"{base}{counter}"
-        counter += 1
-    clone_dir = parent / clone_name
-    clone_dir.mkdir(parents=True, exist_ok=True)
-    params["job_name"] = clone_name
-    params["saved_at"] = datetime.now(timezone.utc).isoformat()
-    save_params(clone_dir, params)
-    thumb = src_dir / "thumbnail.svg"
-    if thumb.exists():
-        shutil.copy2(thumb, clone_dir / "thumbnail.svg")
-
-    clone_path = f"{folder}/{clone_name}" if folder else clone_name
-    return json.dumps({"ok": True, "path": clone_path, "name": clone_name})
+    try:
+        result = clone_job_dir(_output_dir(), path)
+    except JobStoreError as e:
+        return json.dumps({"error": str(e)})
+    return json.dumps({"ok": True, "path": result["path"], "name": result["name"]})
 
 
 @mcp.tool()
@@ -1112,18 +930,12 @@ def set_job_color(path: str, color: str | None) -> str:
 
     Returns ok on success.
     """
-    from flightmanager.storage.job_store import (
-        load_params,
-        resolve_job_dir,
-        save_params,
-    )
+    from flightmanager.storage.job_store import JobStoreError, update_params_fields
 
-    _, _, job_dir = resolve_job_dir(_output_dir(), path)
-    params = load_params(job_dir) if job_dir.is_dir() else None
-    if params is None:
-        return json.dumps({"error": f"Job not found: {path}"})
-    params["color"] = color or None
-    save_params(job_dir, params)
+    try:
+        update_params_fields(_output_dir(), path, {"color": color or None})
+    except JobStoreError as e:
+        return json.dumps({"error": str(e)})
     return json.dumps({"ok": True, "path": path, "color": color or None})
 
 
@@ -1139,6 +951,7 @@ def set_job_skipped(path: str, skipped: bool) -> str:
     """
     from flightmanager.storage.job_store import (
         load_params,
+        reopen_slot_if_colliding,
         resolve_job_dir,
         save_params,
     )
@@ -1147,7 +960,11 @@ def set_job_skipped(path: str, skipped: bool) -> str:
     params = load_params(job_dir) if job_dir.is_dir() else None
     if params is None:
         return json.dumps({"error": f"Job not found: {path}"})
+    was_skipped = params.get("skipped", False)
     params["skipped"] = bool(skipped)
+    if was_skipped and not params["skipped"]:
+        # Same collision repair as the web PATCH un-skip.
+        reopen_slot_if_colliding(job_dir, params)
     save_params(job_dir, params)
     return json.dumps({"ok": True, "path": path, "skipped": bool(skipped)})
 
@@ -1167,34 +984,12 @@ def flight_forecast(folder: str | None = None, paths: list[str] | None = None) -
 
     Returns the forecast dict, or an error if no centroids resolve.
     """
-    from shapely.geometry import shape
-
     from flightmanager.forecasting.forecast import build_forecast
-    from flightmanager.storage.job_store import (
-        best_polygon,
-        resolve_folder_dir,
-        resolve_job_dir,
-        scan_jobs,
-    )
+    from flightmanager.storage.job_store import job_centroids, resolve_folder_dir
 
     cfg = _config()
     output_dir = _output_dir()
-    if paths:
-        job_dirs = [resolve_job_dir(output_dir, p)[2] for p in paths]
-    else:
-        job_dirs = []
-        for group in scan_jobs(output_dir):
-            if folder is not None and group["name"] != folder:
-                continue
-            for card in group["jobs"]:
-                job_dirs.append(resolve_job_dir(output_dir, card["path"])[2])
-
-    centroids: list[tuple[float, float]] = []
-    for jd in job_dirs:
-        geom = best_polygon(jd)
-        if geom:
-            c = shape(geom).centroid
-            centroids.append((c.y, c.x))
+    centroids = job_centroids(output_dir, folder=folder, paths=paths)
     if not centroids:
         return json.dumps({"error": "No jobs with geometry found for forecast."})
 
@@ -1233,7 +1028,10 @@ def generate_report(
     Returns the written file path and size.
     """
     from flightmanager.reporting import report
-    from flightmanager.web.routers.insights import _load_job_entry
+    from flightmanager.web.routers.insights import (
+        _attach_route_indices,
+        _load_job_entry,
+    )
 
     if not paths:
         return json.dumps({"error": "paths list is empty."})
@@ -1243,6 +1041,7 @@ def generate_report(
     entries = [e for p in paths if (e := _load_job_entry(output_dir, p))]
     if not entries:
         return json.dumps({"error": "No matching jobs found."})
+    _attach_route_indices(output_dir, entries)
 
     try:
         if len(entries) > 1:
@@ -1420,8 +1219,7 @@ def create_batch(
 
     if folder:
         folder_dir = output_dir / folder
-        folder_dir.mkdir(parents=True, exist_ok=True)
-        (folder_dir / ".dkk-folder").touch()
+        ensure_folder_marker(folder_dir)
 
     params = {
         "drone": cfg.default_drone,
@@ -1526,8 +1324,7 @@ def run_export(
     base_output_dir = _output_dir()
     if folder:
         folder_dir = base_output_dir / folder
-        folder_dir.mkdir(parents=True, exist_ok=True)
-        (folder_dir / ".dkk-folder").touch()
+        ensure_folder_marker(folder_dir)
         cfg.output.output_dir = str(folder_dir)
     else:
         cfg.output.output_dir = str(base_output_dir)

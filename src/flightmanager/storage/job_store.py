@@ -239,12 +239,16 @@ class UnsafePathError(ValueError):
     """
 
 
-class JobRenameError(Exception):
-    """A job rename could not complete. ``status`` maps to an HTTP code."""
+class JobStoreError(Exception):
+    """A job-store operation could not complete. ``status`` maps to an HTTP code."""
 
     def __init__(self, message: str, status: int = 500):
         super().__init__(message)
         self.status = status
+
+
+class JobRenameError(JobStoreError):
+    """A job rename could not complete."""
 
 
 def rename_job_dir(  # noqa: C901
@@ -318,6 +322,219 @@ def rename_job_dir(  # noqa: C901
     return {"path": new_path, "name": new_name, "folder": folder}
 
 
+def ensure_folder_marker(folder_dir: Path) -> None:
+    """Create *folder_dir* (if needed) and its ``.dkk-folder`` group marker."""
+    folder_dir.mkdir(parents=True, exist_ok=True)
+    marker = folder_dir / ".dkk-folder"
+    if not marker.exists():
+        marker.write_text("", encoding="utf-8")
+
+
+def prune_empty_folder(folder_dir: Path) -> bool:
+    """Remove a group folder that holds no jobs any more (dot-files ignored).
+
+    Returns True when the folder was removed. Shared by every operation that
+    can empty a folder (move, delete, merge) so the cleanup rule lives once.
+    """
+    import shutil
+
+    if not folder_dir.is_dir():
+        return False
+    remaining = [d for d in folder_dir.iterdir() if not d.name.startswith(".")]
+    if remaining:
+        return False
+    shutil.rmtree(folder_dir)
+    return True
+
+
+def move_job_dir(output_dir: Path, path: str, to_folder: str | None) -> dict:
+    """Move a job to *to_folder* (``None`` = root); prunes an emptied source folder.
+
+    Returns ``{path, name, folder}``. Raises :class:`JobStoreError` when the
+    source is missing (404) or the destination name collides (409). Shared by
+    the web move route and the MCP ``move_job`` tool.
+    """
+    folder, name, src_dir = resolve_job_dir(output_dir, path)
+    if not src_dir.is_dir():
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    to_folder = to_folder or None
+    if to_folder == folder:
+        return {"path": path, "name": name, "folder": folder}
+    if to_folder:
+        dest_parent = resolve_folder_dir(output_dir, to_folder)
+        ensure_folder_marker(dest_parent)
+    else:
+        dest_parent = output_dir
+    dest_dir = dest_parent / name
+    if dest_dir.exists():
+        raise JobStoreError(
+            f"A job named '{name}' already exists in the target location", status=409
+        )
+    src_dir.rename(dest_dir)
+    if folder:
+        prune_empty_folder(output_dir / folder)
+    new_path = f"{to_folder}/{name}" if to_folder else name
+    return {"path": new_path, "name": name, "folder": to_folder}
+
+
+def clone_job_dir(output_dir: Path, path: str) -> dict:
+    """Clone a job into its own folder as ``<name>-copy`` (params + thumbnail only).
+
+    CLI-only jobs (manifest, no params) clone via ``params_from_manifest``.
+    Returns ``{path, name, folder}``. Raises :class:`JobStoreError` (404/500).
+    """
+    import shutil
+
+    folder, name, src_dir = resolve_job_dir(output_dir, path)
+    if not src_dir.is_dir():
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    params_path = src_dir / "job_params.json"
+    manifest_path = src_dir / "manifest.json"
+    if not params_path.exists() and not manifest_path.exists():
+        raise JobStoreError(f"Job '{path}' has no data to clone", status=404)
+
+    if params_path.exists():
+        params = load_params(src_dir)
+        if params is None:
+            raise JobStoreError("Could not read job_params.json")
+    else:
+        try:
+            src_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            params = params_from_manifest(name, src_manifest)
+        except Exception as exc:
+            raise JobStoreError(str(exc))
+
+    parent_dir = src_dir.parent
+    base = f"{name}-copy"
+    clone_name = base
+    counter = 2
+    while (parent_dir / clone_name).exists():
+        clone_name = f"{base}{counter}"
+        counter += 1
+    clone_dir = parent_dir / clone_name
+    clone_dir.mkdir(parents=True, exist_ok=True)
+
+    params["job_name"] = clone_name
+    params["saved_at"] = datetime.now(timezone.utc).isoformat()
+    save_params(clone_dir, params)
+    thumb_src = src_dir / "thumbnail.svg"
+    if thumb_src.exists():
+        shutil.copy2(thumb_src, clone_dir / "thumbnail.svg")
+
+    clone_path = f"{folder}/{clone_name}" if folder else clone_name
+    return {"path": clone_path, "name": clone_name, "folder": folder}
+
+
+def delete_job_dir(output_dir: Path, path: str) -> None:
+    """Delete a job directory; prunes an emptied parent folder. 404 if missing."""
+    import shutil
+
+    folder, _name, job_dir = resolve_job_dir(output_dir, path)
+    if not job_dir.is_dir():
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    shutil.rmtree(job_dir)
+    if folder:
+        prune_empty_folder(output_dir / folder)
+
+
+def update_params_fields(output_dir: Path, path: str, updates: dict) -> dict:
+    """Merge *updates* into a job's params (atomic write). 404 when no params.
+
+    Returns the updated params dict.
+    """
+    _, _, job_dir = resolve_job_dir(output_dir, path)
+    params = load_params(job_dir) if job_dir.is_dir() else None
+    if params is None:
+        raise JobStoreError(f"Job '{path}' not found", status=404)
+    params.update(updates)
+    save_params(job_dir, params)
+    return params
+
+
+def stored_export_args(params: dict) -> dict:
+    """Flatten a job's stored ``job_params`` into export/override kwargs.
+
+    The single reader of the params schema for recompute paths — keys match
+    ``ExportRequest`` field names, so the web router can splat the dict into the
+    model while the MCP re-export feeds the same values to
+    ``apply_config_overrides``. Keep the defaults here in sync with the params
+    writer (``_write_job_params``).
+    """
+    inputs = params.get("inputs", {})
+    flight = params.get("flight", {})
+    poly = params.get("polygon", {})
+    safety = params.get("safety", {})
+    return {
+        "parcel_ids": inputs.get("parcel_ids") or [],
+        "property_ids": inputs.get("property_ids") or [],
+        "drone": flight.get("drone"),
+        "height_m": flight.get("height_m"),
+        "subcategory": flight.get("subcategory", "A3"),
+        "route_angle_deg": flight.get("route_angle_deg"),
+        "speed_ms": flight.get("speed_ms"),
+        "offset_m": poly.get("offset_m") or 0.0,
+        "simplify": poly.get("simplify", "auto"),
+        "keepout": poly.get("keepout", True),
+        "preview_radius_m": safety.get("preview_radius_m"),
+        "custom_polygon": params.get("custom_polygon_4326"),
+        "takeoff_point_4326": params.get("takeoff_point_4326"),
+        "color": params.get("color"),
+        "template_settings": params.get("template_settings") or {},
+    }
+
+
+def open_sort_order_slot(folder_dir: Path, after: int, exclude: set[str]) -> int:
+    """Free the flight-order slot right after ``after`` in ``folder_dir``.
+
+    Bumps every sibling job whose ``sort_order`` is greater than ``after`` by +1
+    (so nothing collides) and returns ``after + 1`` — the slot the caller should
+    assign to the job being inserted. Jobs in ``exclude`` (by directory name) and
+    those without a ``sort_order`` are left untouched. Shared by clone/split/
+    merge/un-skip (web) and the MCP un-skip.
+    """
+    for job_dir in folder_dir.iterdir():
+        if (
+            not job_dir.is_dir()
+            or job_dir.name in exclude
+            or job_dir.name.startswith(".")
+        ):
+            continue
+        if not (job_dir / "job_params.json").exists():
+            continue
+        p = load_params(job_dir)
+        if p is None:
+            continue
+        so = p.get("sort_order")
+        if so is not None and so > after:
+            p["sort_order"] = so + 1
+            save_params(job_dir, p)
+    return after + 1
+
+
+def reopen_slot_if_colliding(job_dir: Path, data: dict) -> None:
+    """Un-skipping a job can collide with a sibling holding the same sort_order —
+    skipping leaves ``sort_order`` untouched (see ``apply_route_order``), so a
+    reorder while the job was skipped may have handed its old slot to someone
+    else. If that happened, keep the sibling's slot and re-open the one right
+    after it for *data* (shifting later siblings), via the same primitive
+    clone/split/merge use."""
+    so = data.get("sort_order")
+    if so is None:
+        return
+    parent = job_dir.parent
+    for sib_dir in parent.iterdir():
+        if not sib_dir.is_dir() or sib_dir == job_dir or sib_dir.name.startswith("."):
+            continue
+        if not (sib_dir / "job_params.json").exists():
+            continue
+        sib = load_params(sib_dir)
+        if sib is not None and sib.get("sort_order") == so:
+            data["sort_order"] = open_sort_order_slot(
+                parent, so, exclude={job_dir.name}
+            )
+            return
+
+
 def safe_path_segment(seg: str) -> str:
     """Validate one untrusted path segment (a folder or job name).
 
@@ -330,6 +547,18 @@ def safe_path_segment(seg: str) -> str:
     return seg
 
 
+def safe_folder_name(name: str) -> str:
+    """Validate a group-folder name: a safe path segment with no leading dot.
+
+    Dot-directories are invisible to the job scanner, so a dot-named folder
+    would swallow its jobs. Raises :class:`UnsafePathError` when invalid.
+    """
+    safe_path_segment(name)
+    if name.startswith("."):
+        raise UnsafePathError(f"unsafe folder name: {name!r}")
+    return name
+
+
 # A route-rename prefix is ``YYYYMMDD-NN-`` (2+ index digits). Mirrors the old
 # client-side regex in bulk-ops.js so the convention now lives server-side.
 _ROUTE_PREFIX_RE = re.compile(r"^\d{8}-\d{2,}-")
@@ -340,25 +569,52 @@ def strip_route_prefix(name: str) -> str:
     return _ROUTE_PREFIX_RE.sub("", name)
 
 
-def route_rename_name(date_str: str, index: int, total: int, original_name: str) -> str:
-    """Build the flight-order name ``YYYYMMDD-NN-base`` for one job.
+def _sanitize_name_piece(s: str, label: str) -> str:
+    """Validate an export filename fragment (prefix/suffix): no path separators/NUL."""
+    if "/" in s or "\\" in s or "\x00" in s:
+        raise UnsafePathError(f"unsafe {label}: {s!r}")
+    return s
 
-    *index* is 1-based; the index is zero-padded to 3 digits when *total* >= 100,
-    else 2. Any existing route prefix on *original_name* is stripped first.
+
+def export_file_name(
+    name: str,
+    *,
+    date: str | None = None,
+    index: int | None = None,
+    pad: int = 2,
+    prefix: str = "",
+    suffix: str = "",
+) -> str:
+    """Compose an export-route filename base: ``[date-][NN-][prefix]name[suffix]``.
+
+    Used by ``POST /api/export-route`` to stamp flight-order filenames onto
+    *copies* without touching the job's own name/directory — the export
+    dialog's replacement for the old on-disk route-rename convention. *index*
+    is the job's global ``route_index`` (1-based); pass ``None`` for an
+    unrouted-but-selected job to omit the ``NN-`` part (digits sort before
+    letters, so it lands after the numbered files rather than getting an
+    invented number).
     """
-    base = strip_route_prefix(original_name)
-    digits = 3 if total >= 100 else 2
-    return f"{date_str}-{str(index).zfill(digits)}-{base}"
+    prefix = _sanitize_name_piece(prefix or "", "export prefix")
+    suffix = _sanitize_name_piece(suffix or "", "export suffix")
+    head = ""
+    if date:
+        head += f"{date}-"
+    if index is not None:
+        head += f"{str(index).zfill(pad)}-"
+    return f"{head}{prefix}{name}{suffix}"
 
 
 def apply_route_order(output_dir: Path, paths: list[str]) -> tuple[str | None, int]:
-    """Assign flight order ``0..n-1`` to *paths* and clear every other sibling.
+    """Assign flight order ``0..n-1`` to *paths* and clear every other non-skipped sibling.
 
     *paths* is the ordered flight sequence; each listed job gets its 1-based index
     (0-based ``sort_order``) and any sibling in the same folder that is **not**
-    listed has its ``sort_order`` cleared to ``None``. All paths must live in one
-    folder (sort_order is per-folder) — a mismatch raises :class:`ValueError`,
-    which callers map to their own error shape.
+    listed has its ``sort_order`` cleared to ``None`` — *unless* it's skipped, in
+    which case its ``sort_order`` is left untouched (skipping a job shouldn't
+    forget its place in line; un-skipping later reopens a slot near it rather than
+    landing unrouted). All paths must live in one folder (sort_order is per-folder)
+    — a mismatch raises :class:`ValueError`, which callers map to their own error shape.
 
     Returns ``(folder, ordered_count)``. An empty *paths* is a no-op → ``(None, 0)``.
     Shared by the HTTP ``reorder_jobs`` endpoint and the MCP ``reorder_route`` tool.
@@ -384,6 +640,8 @@ def apply_route_order(output_dir: Path, paths: list[str]) -> tuple[str | None, i
         if data is None:
             continue
         job_path = f"{folder0}/{job_dir.name}" if folder0 else job_dir.name
+        if job_path not in ordered and data.get("skipped"):
+            continue  # skipped and unlisted: keep its slot, don't clear it
         new_so = ordered.get(job_path)  # None when the job is not in the list
         if data.get("sort_order") != new_so:
             data["sort_order"] = new_so
@@ -629,21 +887,76 @@ def _build_job_card(job_dir: Path, folder: str | None, with_polygon: bool) -> di
     return card
 
 
+def attach_route_index(cards: list[dict]) -> None:
+    """Set a 1-based ``route_index`` on each card in place — the single ranking
+    used by every flight-order display (list badge, map tooltip, launch sites,
+    PDF, battery timeline).
+
+    Eligible cards (a takeoff point, not skipped, an explicit ``sort_order``)
+    are ranked by ``(sort_order, name)`` — the tie-break keeps the rank stable
+    when two jobs somehow share a slot. Every other card gets ``route_index:
+    None`` (unrouted, skipped, or no takeoff) so consumers can filter on it
+    directly instead of re-deriving eligibility from sort_order/skipped/takeoff.
+    """
+    for c in cards:
+        c["route_index"] = None
+    eligible = [
+        c
+        for c in cards
+        if c.get("takeoff_point_4326")
+        and not c.get("skipped")
+        and c.get("sort_order") is not None
+    ]
+    eligible.sort(
+        key=lambda c: (c["sort_order"], c.get("name") or c.get("job_name") or "")
+    )
+    for i, c in enumerate(eligible, start=1):
+        c["route_index"] = i
+
+
+def route_indices(output_dir: Path, paths: list[str]) -> dict[str, int | None]:
+    """Look up ``route_index`` for a set of job paths by scanning their folders.
+
+    Used by callers (PDF report generation) that build a card subset from an
+    arbitrary path list rather than a full :func:`scan_jobs` pass, but still need
+    the *global* rank within each job's folder — not a rank recomputed over just
+    the subset, which would renumber a partial selection and desync from the map/list.
+    """
+    wanted = set(paths)
+    folders_needed = {resolve_job_dir(output_dir, p)[0] for p in paths}
+    result: dict[str, int | None] = {}
+    for group in scan_jobs(output_dir):
+        if group["name"] not in folders_needed:
+            continue
+        for card in group["jobs"]:
+            if card["path"] in wanted:
+                result[card["path"]] = card.get("route_index")
+    return result
+
+
 def _tier_sort_key(j: dict) -> tuple:
     """Four-tier sort key for job lists.
 
-    Tier 0 — ready, explicit sort_order (numbered, drag-ordered)
+    Tier 0 — explicit sort_order (numbered, drag-ordered)
     Tier 1 — ready, no sort_order (has takeoff point, awaiting ordering)
     Tier 2 — exported (has run_at or flight_ready field), no takeoff point
     Tier 3 — untouched batch skeletons
     Within each tier: saved_at / modified_at ascending (oldest first keeps list stable).
+
+    An explicit sort_order alone earns tier 0, without requiring a takeoff point.
+    A freshly merged job is exactly that case: /api/merge assigns it a slot and
+    shifts its later siblings to make room, but it has no takeoff until it is
+    saved, so requiring one sent it to the bottom of the list — the merge opened
+    a slot the sort then ignored. It still gets no route_index (attach_route_index
+    needs a takeoff), so it sits between its sources unnumbered until saved,
+    without consuming a number from them.
     """
     has_takeoff = j.get("takeoff_point_4326") is not None
     so = j.get("sort_order")
     untouched = j.get("untouched", False)
     ts = j.get("saved_at") or j.get("run_at") or j.get("modified_at") or ""
 
-    if has_takeoff and so is not None:
+    if so is not None:
         return (0, so, ts)
     if has_takeoff:
         return (1, 0, ts)
@@ -743,6 +1056,7 @@ def scan_jobs(output_dir: Path, with_polygon: bool = False) -> list[dict]:
                         )
             except PermissionError:
                 pass
+            attach_route_index(folder_jobs)
             folder_jobs.sort(key=_tier_sort_key)
             folder_groups.append({"name": entry.name, "jobs": folder_jobs})
         else:
@@ -750,6 +1064,7 @@ def scan_jobs(output_dir: Path, with_polygon: bool = False) -> list[dict]:
                 read_job_card(entry, folder=None, with_polygon=with_polygon)
             )
 
+    attach_route_index(root_jobs)
     root_jobs.sort(key=_tier_sort_key)
 
     groups: list[dict] = []
@@ -841,3 +1156,76 @@ def refresh_status(manifest: dict, cache_config, current_pipeline_version: int) 
         "reasons": reasons,
         "missing_tiles": check_cache_staleness(manifest, cache_config),
     }
+
+
+def scan_stale_jobs(
+    output_dir: Path,
+    cache_config,
+    current_pipeline_version: int,
+    folder: str | None = None,
+) -> list[dict]:
+    """List exported jobs that :func:`refresh_status` flags for recompute.
+
+    Skips untouched batch skeletons (nothing built yet) and jobs without a
+    manifest. Returns ``[{path, name, folder, reasons, missing_tiles}]`` —
+    the one staleness scan shared by the web endpoint, the CLI ``refresh``
+    command, and the MCP ``scan_stale`` tool.
+    """
+    stale: list[dict] = []
+    for group in scan_jobs(output_dir):
+        if folder is not None and group["name"] != folder:
+            continue
+        for card in group["jobs"]:
+            if card.get("untouched"):
+                continue
+            _, _, job_dir = resolve_job_dir(output_dir, card["path"])
+            manifest_path = job_dir / "manifest.json"
+            if not manifest_path.exists():
+                continue
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            status = refresh_status(manifest, cache_config, current_pipeline_version)
+            if status["needs_refresh"]:
+                stale.append(
+                    {
+                        "path": card["path"],
+                        "name": card["name"],
+                        "folder": card["folder"],
+                        "reasons": status["reasons"],
+                        "missing_tiles": status["missing_tiles"],
+                    }
+                )
+    return stale
+
+
+def job_centroids(
+    output_dir: Path,
+    folder: str | None = None,
+    paths: list[str] | None = None,
+) -> list[tuple[float, float]]:
+    """(lat, lon) centroids of job polygons — an explicit *paths* list, or a
+    folder's jobs (``folder=None`` = every job). Jobs without geometry are
+    skipped. Shared by the forecast/RTK/MGRS centroid resolution in the web
+    router, CLI, and MCP.
+    """
+    from shapely.geometry import shape
+
+    if paths:
+        job_dirs = [resolve_job_dir(output_dir, p)[2] for p in paths]
+    else:
+        job_dirs = []
+        for group in scan_jobs(output_dir):
+            if folder is not None and group["name"] != folder:
+                continue
+            for card in group["jobs"]:
+                job_dirs.append(resolve_job_dir(output_dir, card["path"])[2])
+
+    centroids: list[tuple[float, float]] = []
+    for jd in job_dirs:
+        geom = best_polygon(jd)
+        if geom:
+            c = shape(geom).centroid
+            centroids.append((c.y, c.x))
+    return centroids

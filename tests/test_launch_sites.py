@@ -21,9 +21,22 @@ def _lat(dy_m: float) -> float:
 
 
 def _card(
-    name: str, sort_order, dx_m: float, dy_m: float, *, half=10.0, **extra
+    name: str,
+    sort_order,
+    dx_m: float,
+    dy_m: float,
+    *,
+    half=10.0,
+    route_index="auto",
+    **extra,
 ) -> dict:
-    """A job card whose takeoff + square polygon sit at (dx_m, dy_m) from origin."""
+    """A job card whose takeoff + square polygon sit at (dx_m, dy_m) from origin.
+
+    ``route_index`` mirrors what ``job_store.attach_route_index`` would have
+    computed upstream (launch_sites only reads it, it doesn't derive it) —
+    defaults to ``sort_order + 1`` unless the card is skipped or has no takeoff,
+    in which case it's ``None``. Pass an explicit value to test pass-through.
+    """
     lon, lat = _lon(dx_m), _lat(dy_m)
     ring = [
         [_lon(dx_m - half), _lat(dy_m - half)],
@@ -32,10 +45,16 @@ def _card(
         [_lon(dx_m - half), _lat(dy_m + half)],
         [_lon(dx_m - half), _lat(dy_m - half)],
     ]
+    if route_index == "auto":
+        skipped = extra.get("skipped", False)
+        route_index = (
+            (sort_order + 1) if (sort_order is not None and not skipped) else None
+        )
     card = {
         "path": name,
         "name": name,
         "sort_order": sort_order,
+        "route_index": route_index,
         "takeoff_point_4326": [lon, lat],
         "_geometry": {"type": "Polygon", "coordinates": [ring]},
         "flight_time_min": 5.0,
@@ -99,6 +118,20 @@ def test_skipped_and_takeoffless_jobs_excluded():
     assert sites[0].job_names == ["a"]
 
 
+def test_unrouted_ready_job_excluded_first_route_index_set():
+    # A job with a takeoff point but no route_index (never dragged into the
+    # route) must not pollute the route line or steal a launch-site slot.
+    cards = [
+        _card("a", 0, 0, 0),
+        _card("b", 1, 20, 0),
+        _card("new", None, 5, 5, route_index=None),  # unrouted, ready
+    ]
+    sites = cluster_jobs(cards)
+    assert len(sites) == 1
+    assert sites[0].job_names == ["a", "b"]
+    assert sites[0].first_route_index == 1
+
+
 def test_site_carries_circle_and_summed_time():
     cards = [_card("a", 0, 0, 0, half=10), _card("b", 1, 20, 0, half=10)]
     sites = cluster_jobs(cards)
@@ -121,12 +154,16 @@ def test_advanced_job_uses_adv_max_height():
 
 
 def test_first_route_index_and_members():
-    # sort_order is 0-based; route index is 1-based. Site of sorts 1..3 → first
-    # route index 2, members carry per-job route_index + takeoff.
-    cards = [_card("a", 1, 0, 0), _card("b", 2, 20, 0), _card("c", 3, 0, 20)]
+    # route_index is precomputed upstream (rank-based, no gaps); launch_sites
+    # only reads and passes it through, it does not re-derive it from sort_order.
+    cards = [
+        _card("a", 0, 0, 0, route_index=5),
+        _card("b", 1, 20, 0, route_index=6),
+        _card("c", 2, 0, 20, route_index=7),
+    ]
     s = cluster_jobs(cards)[0]
-    assert s.first_route_index == 2
-    assert [m["route_index"] for m in s.members] == [2, 3, 4]
+    assert s.first_route_index == 5
+    assert [m["route_index"] for m in s.members] == [5, 6, 7]
     assert all(len(m["takeoff_4326"]) == 2 for m in s.members)
     assert [m["name"] for m in s.members] == ["a", "b", "c"]
 

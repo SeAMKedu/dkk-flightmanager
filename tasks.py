@@ -50,6 +50,18 @@ def seclint(c):
     c.run(f"bandit -c pyproject.toml -r {SRC} -q --severity-level medium")
 
 
-@task(pre=[lint, fmt, cc, mi, loc, seclint, audit])
+@task
+def jslint(c):
+    """ESLint: the browser UI ES modules + their Node tests."""
+    c.run("npx eslint src/flightmanager/templates/js tests/js")
+
+
+@task
+def jstest(c):
+    """node:test: unit tests for the UI's pure modules (tests/js)."""
+    c.run("node --test tests/js/*.test.js")
+
+
+@task(pre=[lint, fmt, cc, mi, loc, seclint, audit, jslint, jstest])
 def check(c):
     """Run all checks."""

@@ -5,6 +5,7 @@
 // stored here via notifyCesiumRouteReady(); no separate API call on activation.
 
 import { st } from '../core/state.js';
+import { haversineM } from '../core/utils.js';
 import { map } from '../map/map-init.js';
 
 // ── Module state ──────────────────────────────────────────────────────────────
@@ -183,16 +184,6 @@ function _addEntity(group, entityDef) {
   _entityGroups[group].push(e);
   _currentEntities.push(e);
   return e;
-}
-
-function _haversineM(lat1, lon1, lat2, lon2) {
-  var R = 6371e3;
-  var φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180;
-  var dφ = (lat2 - lat1) * Math.PI / 180;
-  var dλ = (lon2 - lon1) * Math.PI / 180;
-  var a = Math.sin(dφ/2) * Math.sin(dφ/2) +
-          Math.cos(φ1) * Math.cos(φ2) * Math.sin(dλ/2) * Math.sin(dλ/2);
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 /** Return [lng, lat] centroid of a GeoJSON Polygon or Point geometry. */
@@ -382,7 +373,7 @@ function _buildWaypoints(altM) {
   // Assign cumulative times using per-waypoint speed
   var t = 0;
   return pts.map(function(p, i) {
-    if (i > 0) t += _haversineM(pts[i - 1].lat, pts[i - 1].lon, p.lat, p.lon) / pts[i - 1].speed;
+    if (i > 0) t += haversineM(pts[i - 1].lat, pts[i - 1].lon, p.lat, p.lon) / pts[i - 1].speed;
     return {lon: p.lon, lat: p.lat, height: p.height, speed: p.speed, time: t};
   });
 }

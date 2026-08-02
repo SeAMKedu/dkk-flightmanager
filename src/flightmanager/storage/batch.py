@@ -63,11 +63,12 @@ def create_skeleton_jobs(
     api_key = _require_api_key() if id_type == "properties" else ""
 
     target_dir = (output_dir / folder) if folder else output_dir
-    target_dir.mkdir(parents=True, exist_ok=True)
     if folder:
-        marker = target_dir / ".dkk-folder"
-        if not marker.exists():
-            marker.write_text("", encoding="utf-8")
+        from flightmanager.storage.job_store import ensure_folder_marker
+
+        ensure_folder_marker(target_dir)
+    else:
+        target_dir.mkdir(parents=True, exist_ok=True)
 
     results: list[dict] = []
     total = len(ids)

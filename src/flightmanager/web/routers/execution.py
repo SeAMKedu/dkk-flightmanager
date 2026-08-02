@@ -6,6 +6,7 @@ Shared mutable state (executor, job queue, etc.) lives in _server_state.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,6 +72,20 @@ class RouteEstimateRequest(BaseModel):
     session_id: str | None = None  # client session — reads its own preview obstacles
 
 
+class AutoHeightRequest(PreviewRequest):
+    """Same survey inputs as a preview; the height fields are the search range.
+
+    Inherits PreviewRequest so _prepare_config applies the identical drone /
+    subcategory / offset / simplify / keepout overrides — the probe geometry has
+    to match the preview's, or the reported loss would not be the loss the user
+    then sees.  `height_m` is inherited but unused: the search sweeps it.
+    """
+
+    min_height_m: int = 20
+    max_height_m: int = 120  # EU open-category ceiling
+    budget_pct: float | None = None  # default: home_safety.max_area_loss_pct
+
+
 class ExportRequest(PreviewRequest):
     job_name: str
     folder: str | None = None
@@ -96,77 +111,34 @@ class RefreshRequest(BaseModel):
 
 @router.post("/api/preview")
 async def start_preview(req: PreviewRequest):
-    import asyncio
-
-    job_id, queue = _begin_job()
-    loop = asyncio.get_running_loop()
     cfg = _prepare_config(req)
+    print(f"[preview] starting — parcels={req.parcel_ids} props={req.property_ids}")
 
-    print(
-        f"[preview] job {job_id[:8]} starting — parcels={req.parcel_ids} props={req.property_ids}"
-    )
+    def work(cb):
+        from shapely.geometry import shape as _shape
+        from flightmanager.pipeline import analyse_survey
 
-    def cb(stage: str, msg: str, pct: int) -> None:
-        print(f"[preview] {pct:3d}% {stage}: {msg}")
-        try:
-            loop.call_soon_threadsafe(
-                queue.put_nowait, {"stage": stage, "msg": msg, "pct": pct}
-            )
-        except Exception as e:
-            print(f"[preview] callback error: {e}")
+        custom_poly_geom = _shape(req.custom_polygon) if req.custom_polygon else None
+        result = analyse_survey(
+            cfg,
+            parcel_ids=req.parcel_ids or None,
+            property_ids=req.property_ids or None,
+            progress_cb=cb,
+            custom_polygon_4326=custom_poly_geom,
+            takeoff_point_4326=req.takeoff_point_4326 or None,
+        )
+        _st.store_preview(req.session_id, result)
+        return result
 
-    def run() -> None:
-        lock = _acquire_pipeline_lock(job_id, loop, queue, "preview")
-        if lock is None:
-            return
-        try:
-            from shapely.geometry import shape as _shape
-            from flightmanager.pipeline import analyse_survey
-
-            custom_poly_geom = (
-                _shape(req.custom_polygon) if req.custom_polygon else None
-            )
-            result = analyse_survey(
-                cfg,
-                parcel_ids=req.parcel_ids or None,
-                property_ids=req.property_ids or None,
-                progress_cb=cb,
-                custom_polygon_4326=custom_poly_geom,
-                takeoff_point_4326=req.takeoff_point_4326 or None,
-            )
-            _st.store_preview(req.session_id, result)
-            print(f"[preview] job {job_id[:8]} done")
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"stage": "done", "pct": 100, "payload": result},
-            )
-        except Exception as exc:
-            import traceback
-
-            print(f"[preview] job {job_id[:8]} FAILED: {exc}")
-            traceback.print_exc()
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"stage": "error", "pct": 0, "msg": str(exc)},
-            )
-        finally:
-            lock.release()
-            _end_job()
-
-    loop.run_in_executor(_st.executor, run)
-    return {"job_id": job_id}
+    return _run_sse_job("preview", work)
 
 
 @router.post("/api/export")
 async def start_export(req: ExportRequest):
-    import asyncio
-
     safe_path_segment(req.job_name)
     if req.folder:
         safe_path_segment(req.folder)
 
-    job_id, queue = _begin_job()
-    loop = asyncio.get_running_loop()
     cfg = _prepare_config(req)
 
     custom_poly = None
@@ -175,105 +147,69 @@ async def start_export(req: ExportRequest):
 
         custom_poly = shape(req.custom_polygon)
 
-    print(f"[export] job {job_id[:8]} '{req.job_name}' starting")
-
-    def cb(stage: str, msg: str, pct: int) -> None:
-        print(f"[export] {pct:3d}% {stage}: {msg}")
-        try:
-            loop.call_soon_threadsafe(
-                queue.put_nowait, {"stage": stage, "msg": msg, "pct": pct}
-            )
-        except Exception as e:
-            print(f"[export] callback error: {e}")
-
+    print(f"[export] '{req.job_name}' starting")
     output_dir = str(Path(_st.config.output.output_dir).resolve())
 
-    def run() -> None:
-        lock = _acquire_pipeline_lock(job_id, loop, queue, "export")
-        if lock is None:
-            return
+    def work(cb):
+        from flightmanager.pipeline import export_job
+
         # The caller's own last preview (session-keyed), captured before export_job.
         preview_snapshot = _st.get_preview(req.session_id)
-        try:
-            from flightmanager.pipeline import export_job
+        manifest, route_geojson = export_job(
+            req.job_name,
+            cfg,
+            parcel_ids=req.parcel_ids or None,
+            property_ids=req.property_ids or None,
+            progress_cb=cb,
+            custom_polygon_4326=custom_poly,
+            folder=req.folder or None,
+        )
+        if req.folder:
+            job_dir = Path(output_dir) / req.folder / req.job_name
+            job_dir.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            job_dir = Path(output_dir) / req.job_name
+        _write_job_params(job_dir, req, manifest, preview_snapshot, route_geojson)
+        output_files = {
+            k: str(p)
+            for k, p in {
+                "kmz": job_dir / f"{req.job_name}.kmz",
+                "homes_kml": job_dir / f"{req.job_name}_homes.kml",
+                "dsm_tif": job_dir / f"{req.job_name}_dsm.tif",
+                "manifest": job_dir / "manifest.json",
+            }.items()
+            if p.exists()
+        }
+        g = manifest.get("geometry", {})
+        f = manifest.get("flight", {})
+        stats = {
+            "original_area_ha": g.get("original_area_ha", 0),
+            "final_area_ha": g.get("final_area_ha", 0),
+            "area_lost_pct": g.get("area_lost_pct", 0),
+            "survey_vertex_count": g.get("survey_vertex_count", 0),
+            "flight_height_m": f.get("derived_height_m", 0),
+            "target_gsd_cm": f.get("target_gsd_cm", 0),
+            "drone": f.get("drone", ""),
+            "drone_label": f.get("drone_label", ""),
+            "waypoint_mode": f.get("waypoint_mode", False),
+            "needs_review": manifest.get("needs_review", False),
+            "flight_ready": manifest.get("flight_ready", False),
+            "review_reasons": manifest.get("review_reasons", []),
+            "zones_checked": manifest.get("zones", {}).get("checked", False),
+            "zones_clear": not manifest.get("zones", {}).get("intersecting_zones"),
+            "zone_count": len(manifest.get("zones", {}).get("intersecting_zones", [])),
+        }
+        job_rel = f"{req.folder}/{req.job_name}" if req.folder else req.job_name
+        print(f"[export] done — {output_dir}/{job_rel}")
+        return {
+            "output_files": output_files,
+            "stats": stats,
+            "output_dir": output_dir,
+            "job_name": req.job_name,
+            "folder": req.folder,
+        }
 
-            manifest, route_geojson = export_job(
-                req.job_name,
-                cfg,
-                parcel_ids=req.parcel_ids or None,
-                property_ids=req.property_ids or None,
-                progress_cb=cb,
-                custom_polygon_4326=custom_poly,
-                folder=req.folder or None,
-            )
-            if req.folder:
-                job_dir = Path(output_dir) / req.folder / req.job_name
-                job_dir.parent.mkdir(parents=True, exist_ok=True)
-            else:
-                job_dir = Path(output_dir) / req.job_name
-            _write_job_params(job_dir, req, manifest, preview_snapshot, route_geojson)
-            output_files = {
-                k: str(p)
-                for k, p in {
-                    "kmz": job_dir / f"{req.job_name}.kmz",
-                    "homes_kml": job_dir / f"{req.job_name}_homes.kml",
-                    "dsm_tif": job_dir / f"{req.job_name}_dsm.tif",
-                    "manifest": job_dir / "manifest.json",
-                }.items()
-                if p.exists()
-            }
-            g = manifest.get("geometry", {})
-            f = manifest.get("flight", {})
-            stats = {
-                "original_area_ha": g.get("original_area_ha", 0),
-                "final_area_ha": g.get("final_area_ha", 0),
-                "area_lost_pct": g.get("area_lost_pct", 0),
-                "survey_vertex_count": g.get("survey_vertex_count", 0),
-                "flight_height_m": f.get("derived_height_m", 0),
-                "target_gsd_cm": f.get("target_gsd_cm", 0),
-                "drone": f.get("drone", ""),
-                "drone_label": f.get("drone_label", ""),
-                "waypoint_mode": f.get("waypoint_mode", False),
-                "needs_review": manifest.get("needs_review", False),
-                "flight_ready": manifest.get("flight_ready", False),
-                "review_reasons": manifest.get("review_reasons", []),
-                "zones_checked": manifest.get("zones", {}).get("checked", False),
-                "zones_clear": not manifest.get("zones", {}).get("intersecting_zones"),
-                "zone_count": len(
-                    manifest.get("zones", {}).get("intersecting_zones", [])
-                ),
-            }
-            job_rel = f"{req.folder}/{req.job_name}" if req.folder else req.job_name
-            print(f"[export] job {job_id[:8]} done — {output_dir}/{job_rel}")
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {
-                    "stage": "done",
-                    "pct": 100,
-                    "payload": {
-                        "output_files": output_files,
-                        "stats": stats,
-                        "output_dir": output_dir,
-                        "job_name": req.job_name,
-                        "folder": req.folder,
-                    },
-                },
-            )
-        except Exception as exc:
-            import traceback
-
-            print(f"[export] job {job_id[:8]} FAILED: {exc}")
-            traceback.print_exc()
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"stage": "error", "pct": 0, "msg": str(exc)},
-            )
-        finally:
-            lock.release()
-            _end_job()
-
-    loop.run_in_executor(_st.executor, run)
-    return {"job_id": job_id}
+    return _run_sse_job("export", work)
 
 
 @router.get("/api/progress/{job_id}")
@@ -307,9 +243,6 @@ async def progress_stream(job_id: str):
 
 @router.post("/api/batch")
 async def start_batch(req: BatchRequest):
-    import asyncio
-    import uuid
-
     if not req.ids:
         raise HTTPException(400, detail="ids list is empty")
     if req.id_type not in ("parcels", "properties"):
@@ -317,60 +250,30 @@ async def start_batch(req: BatchRequest):
     if req.folder:
         safe_path_segment(req.folder)
 
-    job_id = str(uuid.uuid4())
-    queue: asyncio.Queue = asyncio.Queue()
-    _st.job_queues[job_id] = queue
-    loop = asyncio.get_running_loop()
     output_dir = str(Path(_st.config.output.output_dir).resolve())
 
-    def cb(stage: str, msg: str, pct: int) -> None:
-        try:
-            loop.call_soon_threadsafe(
-                queue.put_nowait, {"stage": stage, "msg": msg, "pct": pct}
-            )
-        except Exception:
-            pass
-
-    def run() -> None:
+    def work(cb):
         from flightmanager.storage.batch import create_skeleton_jobs
 
-        try:
-            results = create_skeleton_jobs(
-                req.ids,
-                req.id_type,
-                Path(output_dir),
-                req.folder,
-                req.params,
-                cb,
-                _st.config,
-            )
-            ok = sum(1 for r in results if r["status"] == "ok")
-            skipped = sum(1 for r in results if r["status"] == "skipped")
-            failed = sum(1 for r in results if r["status"] == "error")
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {
-                    "stage": "done",
-                    "pct": 100,
-                    "payload": {
-                        "results": results,
-                        "created": ok,
-                        "skipped": skipped,
-                        "failed": failed,
-                    },
-                },
-            )
-        except Exception as exc:
-            import traceback
+        results = create_skeleton_jobs(
+            req.ids,
+            req.id_type,
+            Path(output_dir),
+            req.folder,
+            req.params,
+            cb,
+            _st.config,
+        )
+        return {
+            "results": results,
+            "created": sum(1 for r in results if r["status"] == "ok"),
+            "skipped": sum(1 for r in results if r["status"] == "skipped"),
+            "failed": sum(1 for r in results if r["status"] == "error"),
+        }
 
-            traceback.print_exc()
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"stage": "error", "pct": 0, "msg": str(exc)},
-            )
-
-    loop.run_in_executor(None, run)
-    return {"job_id": job_id}
+    # Not exclusive: batch only fetches geometry (stage-1, cache-backed), so it
+    # may run alongside an export without contending for the pipeline slot.
+    return _run_sse_job("batch", work, exclusive=False, log_progress=False)
 
 
 # ---------------------------------------------------------------------------
@@ -382,29 +285,9 @@ def _export_request_from_params(
     name: str, folder: str | None, params: dict
 ) -> ExportRequest:
     """Reconstruct an ExportRequest from a job's stored job_params."""
-    inputs = params.get("inputs", {})
-    flight = params.get("flight", {})
-    poly = params.get("polygon", {})
-    safety = params.get("safety", {})
-    return ExportRequest(
-        job_name=name,
-        folder=folder,
-        parcel_ids=inputs.get("parcel_ids") or [],
-        property_ids=inputs.get("property_ids") or [],
-        drone=flight.get("drone"),
-        height_m=flight.get("height_m"),
-        subcategory=flight.get("subcategory", "A3"),
-        route_angle_deg=flight.get("route_angle_deg"),
-        speed_ms=flight.get("speed_ms"),
-        offset_m=(poly.get("offset_m") or 0.0),
-        simplify=poly.get("simplify", "auto"),
-        keepout=poly.get("keepout", True),
-        preview_radius_m=safety.get("preview_radius_m"),
-        custom_polygon=params.get("custom_polygon_4326"),
-        takeoff_point_4326=params.get("takeoff_point_4326"),
-        color=params.get("color"),
-        template_settings=params.get("template_settings") or {},
-    )
+    from flightmanager.storage.job_store import stored_export_args
+
+    return ExportRequest(job_name=name, folder=folder, **stored_export_args(params))
 
 
 def _job_flags(manifest: dict) -> dict:
@@ -485,73 +368,35 @@ async def start_refresh(req: RefreshRequest):
     Auto-applies: each job's KMZ/DSM/manifest/job_params are rewritten. Progress and a
     per-job summary (including flight_ready / needs_review flips) stream over SSE.
     """
-    import asyncio
     from pathlib import Path as _Path
 
     if not req.paths:
         raise HTTPException(400, detail="paths list is empty")
 
-    job_id, queue = _begin_job()
-    loop = asyncio.get_running_loop()
     output_dir = _Path(_st.config.output.output_dir).resolve()
 
-    def cb(stage: str, msg: str, pct: int) -> None:
-        try:
-            loop.call_soon_threadsafe(
-                queue.put_nowait, {"stage": stage, "msg": msg, "pct": pct}
-            )
-        except Exception:
-            pass
+    def work(cb):
+        results: list[dict] = []
+        total = len(req.paths)
+        for i, path in enumerate(req.paths):
+            cb("refresh", f"[{i + 1}/{total}] {path}…", int(i / total * 100))
+            try:
+                results.append(_refresh_one_job(path, output_dir))
+            except Exception as exc:
+                import traceback
 
-    def run() -> None:
-        lock = _acquire_pipeline_lock(job_id, loop, queue, "refresh")
-        if lock is None:
-            return
-        try:
-            results: list[dict] = []
-            total = len(req.paths)
-            for i, path in enumerate(req.paths):
-                cb("refresh", f"[{i + 1}/{total}] {path}…", int(i / total * 100))
-                try:
-                    results.append(_refresh_one_job(path, output_dir))
-                except Exception as exc:
-                    import traceback
+                traceback.print_exc()
+                results.append({"path": path, "status": "error", "reason": str(exc)})
 
-                    traceback.print_exc()
-                    results.append(
-                        {"path": path, "status": "error", "reason": str(exc)}
-                    )
+        return {
+            "results": results,
+            "recomputed": sum(1 for r in results if r["status"] == "ok"),
+            "skipped": sum(1 for r in results if r["status"] == "skipped"),
+            "failed": sum(1 for r in results if r["status"] == "error"),
+            "flipped": sum(1 for r in results if r.get("flips")),
+        }
 
-            ok = sum(1 for r in results if r["status"] == "ok")
-            flipped = sum(1 for r in results if r.get("flips"))
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {
-                    "stage": "done",
-                    "pct": 100,
-                    "payload": {
-                        "results": results,
-                        "recomputed": ok,
-                        "skipped": sum(1 for r in results if r["status"] == "skipped"),
-                        "failed": sum(1 for r in results if r["status"] == "error"),
-                        "flipped": flipped,
-                    },
-                },
-            )
-        except Exception as exc:
-            import traceback
-
-            traceback.print_exc()
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"stage": "error", "pct": 0, "msg": str(exc)},
-            )
-        finally:
-            lock.release()
-            _end_job()
-
-    loop.run_in_executor(_st.executor, run)
-    return {"job_id": job_id}
+    return _run_sse_job("refresh", work, log_progress=False)
 
 
 def _load_preview_obstacles(preview: dict | None, reproject_to_3067):
@@ -595,6 +440,43 @@ def _load_preview_obstacles(preview: dict | None, reproject_to_3067):
             pass
 
     return buildings, power_lines
+
+
+@router.post("/api/auto_height")
+async def auto_height(req: AutoHeightRequest):
+    """Highest height whose keep-out coverage loss stays within budget.
+
+    Synchronous (no SSE): the inputs are fetched once from the tile cache and
+    each of the ~7 binary-search probes only re-runs the geometry stage.
+    """
+    from shapely.geometry import shape as _shape
+    from flightmanager.pipeline import solve_auto_height
+    from flightmanager.geo.parcels import ParcelNotFoundError
+    from flightmanager.geo.properties import PropertyNotFoundError
+
+    cfg = _prepare_config(req)
+    custom_poly_geom = _shape(req.custom_polygon) if req.custom_polygon else None
+    if not (req.parcel_ids or req.property_ids or custom_poly_geom):
+        raise HTTPException(
+            400, detail="no survey area: give parcel/property IDs or a polygon"
+        )
+
+    try:
+        return await asyncio.to_thread(
+            solve_auto_height,
+            cfg,
+            parcel_ids=req.parcel_ids or None,
+            property_ids=req.property_ids or None,
+            custom_polygon_4326=custom_poly_geom,
+            min_height_m=req.min_height_m,
+            max_height_m=req.max_height_m,
+            budget_pct=req.budget_pct,
+        )
+    except (ValueError, ParcelNotFoundError, PropertyNotFoundError) as e:
+        # Bad input (unknown parcel/property id, empty range), not a server
+        # fault — this endpoint is synchronous, so it has to say so itself
+        # rather than let a 500 reach the Auto button.
+        raise HTTPException(400, detail=str(e)) from e
 
 
 @router.post("/api/route_estimate")
@@ -713,6 +595,77 @@ async def route_estimate(req: RouteEstimateRequest):
 # ---------------------------------------------------------------------------
 
 
+def _run_sse_job(  # noqa: C901
+    label: str, work, *, exclusive: bool = True, log_progress: bool = True
+):
+    """Dispatch *work* to a background thread with the SSE progress plumbing.
+
+    ``work(cb) -> payload`` runs in a worker thread; ``cb(stage, msg, pct)`` is
+    a thread-safe progress callback bridging into the job's SSE queue; the
+    returned payload is sent as the final ``done`` event, and any exception
+    becomes an ``error`` event. Never use ``"done"``/``"error"`` as a stage
+    name inside *work* — they terminate the ``/api/progress`` generator.
+
+    ``exclusive`` (default) reserves the single active-job slot (409 when busy)
+    and runs on the pipeline executor under the cross-process lock — preview /
+    export / refresh. Non-exclusive work (batch) runs on the default pool with
+    its own queue so it can proceed alongside an export. Together with
+    ``_begin_job``/``_end_job`` this is the seam a real job queue replaces
+    during the hosting epic.
+
+    Returns ``{"job_id": ...}`` for the client to pass to ``/api/progress``.
+    """
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    if exclusive:
+        job_id, queue = _begin_job()
+    else:
+        import uuid
+
+        job_id = str(uuid.uuid4())
+        queue = asyncio.Queue()
+        _st.job_queues[job_id] = queue
+
+    def cb(stage: str, msg: str, pct: int) -> None:
+        if log_progress:
+            print(f"[{label}] {pct:3d}% {stage}: {msg}")
+        try:
+            loop.call_soon_threadsafe(
+                queue.put_nowait, {"stage": stage, "msg": msg, "pct": pct}
+            )
+        except Exception as e:
+            print(f"[{label}] callback error: {e}")
+
+    def run() -> None:
+        lock = None
+        if exclusive:
+            lock = _acquire_pipeline_lock(job_id, loop, queue, label)
+            if lock is None:
+                return
+        try:
+            payload = work(cb)
+            loop.call_soon_threadsafe(
+                queue.put_nowait, {"stage": "done", "pct": 100, "payload": payload}
+            )
+        except Exception as exc:
+            import traceback
+
+            print(f"[{label}] job {job_id[:8]} FAILED: {exc}")
+            traceback.print_exc()
+            loop.call_soon_threadsafe(
+                queue.put_nowait, {"stage": "error", "pct": 0, "msg": str(exc)}
+            )
+        finally:
+            if lock is not None:
+                lock.release()
+            if exclusive:
+                _end_job()
+
+    loop.run_in_executor(_st.executor if exclusive else None, run)
+    return {"job_id": job_id}
+
+
 def _begin_job() -> tuple[str, "object"]:
     """Reserve the single active-job slot. Returns (job_id, sse_queue) or raises 409.
 
@@ -770,98 +723,33 @@ def _acquire_pipeline_lock(job_id: str, loop, queue, label: str):
         return None
 
 
-def _apply_template_settings(cfg, ts: dict) -> None:  # noqa: C901
-    """Apply template_settings dict fields (overlaps, safety, advanced mode) to cfg in-place."""
-    if ts.get("overlap_front_pct") is not None:
-        cfg.flight.overlap_front_pct = int(ts["overlap_front_pct"])
-    if ts.get("overlap_side_pct") is not None:
-        cfg.flight.overlap_side_pct = int(ts["overlap_side_pct"])
-    if ts.get("takeoff_security_height_m") is not None:
-        cfg.flight.takeoff_security_height_m = float(ts["takeoff_security_height_m"])
-    if ts.get("rth_height_m") is not None:
-        cfg.flight.rth_height_m = float(ts["rth_height_m"])
-    if ts.get("rc_lost_action") is not None:
-        cfg.flight.rc_lost_action = str(ts["rc_lost_action"])
-    if ts.get("finish_action") is not None:
-        cfg.flight.finish_action = str(ts["finish_action"])
-    cfg.flight.advanced_mode = bool(ts.get("advanced_mode", False))
-    if ts.get("adv_min_height_m") is not None:
-        cfg.flight.adv_min_height_m = float(ts["adv_min_height_m"])
-    if ts.get("adv_max_height_m") is not None:
-        cfg.flight.adv_max_height_m = float(ts["adv_max_height_m"])
-    if ts.get("adv_powerline_clearance_m") is not None:
-        cfg.flight.adv_powerline_clearance_m = float(ts["adv_powerline_clearance_m"])
-    if ts.get("adv_slope_f") is not None:
-        cfg.flight.adv_slope_f = float(ts["adv_slope_f"])
-    if ts.get("adv_min_dip_m") is not None:
-        cfg.flight.adv_min_dip_m = float(ts["adv_min_dip_m"])
-
-
-def _set_drone_or_400(cfg, drone: str) -> None:
-    """Select *drone* on cfg, or 400 with the available profiles."""
-    try:
-        cfg.set_active_drone(drone)
-    except ValueError as e:
-        raise HTTPException(400, detail=str(e)) from None
-
-
-def _apply_simplify(cfg, simplify: str) -> None:
-    """Apply a simplify spec -- ``"auto"`` or a numeric tolerance in metres.
-
-    An unparseable value falls back to auto (API surfaces coerce rather than
-    reject; the CLI validates and errors instead).
-    """
-    if simplify == "auto":
-        cfg.polygon.simplify_mode = "auto"
-        return
-    try:
-        tol = float(simplify)
-    except (ValueError, TypeError):
-        cfg.polygon.simplify_mode = "auto"
-        return
-    cfg.polygon.simplify_mode = "fixed"
-    cfg.polygon.simplify_tolerance_m = max(0.0, tol)
-
-
 def _prepare_config(req: PreviewRequest, base_config=None):
+    """Deep-copy the server config and apply the request's overrides.
+
+    The override mechanics (incl. resolving the A2 keep-out last) live in
+    :func:`flightmanager.config.apply_config_overrides`; this wrapper only maps
+    an unknown drone to a 400.
+    """
     import copy
 
+    from flightmanager.config import apply_config_overrides
+
     cfg = copy.deepcopy(base_config if base_config is not None else _st.config)
-
-    if req.drone:
-        _set_drone_or_400(cfg, req.drone)
-
-    if req.height_m is not None:
-        active = cfg.active_drone()
-        cfg.flight.target_gsd_cm = active.gsd_from_height(req.height_m)
-        cfg.flight.max_height_agl_m = max(cfg.flight.max_height_agl_m, req.height_m + 1)
-
-    if req.subcategory:
-        sub = req.subcategory.upper()
-        if sub in ("A2", "A3"):
-            cfg.home_safety.operating_subcategory = sub
-
-    if req.offset_m is not None:
-        cfg.polygon.survey_offset_m = req.offset_m
-
-    if req.simplify is not None:
-        _apply_simplify(cfg, req.simplify)
-
-    if req.keepout is not None:
-        cfg.home_safety.offset_enabled = req.keepout
-
-    if req.preview_radius_m is not None:
-        cfg.home_safety.preview_radius_m = req.preview_radius_m
-
-    if req.speed_ms is not None and req.speed_ms > 0:
-        cfg.flight.auto_flight_speed_ms = req.speed_ms
-
-    _apply_template_settings(cfg, req.template_settings or {})
-
-    # After the GSD and advanced-mode fields are final, so A2 resolves against
-    # the height the drone actually flies near buildings.
-    cfg.home_safety.home_buffer_m = cfg.resolve_home_buffer_m()
-
+    try:
+        apply_config_overrides(
+            cfg,
+            drone=req.drone or None,
+            height_m=req.height_m,
+            subcategory=req.subcategory,
+            offset_m=req.offset_m,
+            simplify=req.simplify,
+            keepout=req.keepout,
+            preview_radius_m=req.preview_radius_m,
+            speed_ms=req.speed_ms,
+            template_settings=req.template_settings or {},
+        )
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e)) from None
     return cfg
 
 

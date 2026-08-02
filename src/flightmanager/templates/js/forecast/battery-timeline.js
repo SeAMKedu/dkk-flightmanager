@@ -18,9 +18,9 @@ export function showBatteryTimeline(mvAllFeatures, mvSelected, mvCurrentFolder) 
 
   var routable = features.filter(function(f) {
     var p = f.properties;
-    return p.sort_order != null && !p.skipped && p.flight_time_min != null && p.flight_time_min > 0;
+    return p.route_index != null && p.flight_time_min != null && p.flight_time_min > 0;
   });
-  routable.sort(function(a, b) { return a.properties.sort_order - b.properties.sort_order; });
+  routable.sort(function(a, b) { return a.properties.route_index - b.properties.route_index; });
 
   if (routable.length === 0) { hideBatteryTimeline(); return; }
 
@@ -120,19 +120,17 @@ function _btRender(routable, groups) {
 
   var segments = [];
   var x = PAD_L;
-  var routeRank = 0;
   groups.forEach(function(group, gi) {
     group.forEach(function(f, ji) {
       var segW = Math.max(f.properties.flight_time_min * pxPerMin, 4);
       segments.push({
         x: x, w: segW,
         color: f.properties.color || '#3b82f6',
-        rank: routeRank + 1,
+        rank: f.properties.route_index,
         path: f.properties.path,
         isBatStart: ji === 0,
       });
       x += segW + JOB_GAP;
-      routeRank++;
     });
     if (gi < groups.length - 1) x += BAT_GAP - JOB_GAP;
   });

@@ -6,6 +6,8 @@ import { apiPost } from '../core/api.js';
 import { markDirty } from '../core/dirty-tracking.js';
 import { notifyCesiumRouteReady } from '../three-d/cesium-view.js';
 import { getTplSettings } from '../panels/tpl-modal.js';
+import { footprintM, autoSpeedMs } from '../core/camera.js';
+import { bindHoldRepeat } from '../core/hold-repeat.js';
 
 var _routeDebounceTimer = null;
 var _routeLayer = null;
@@ -41,6 +43,18 @@ document.addEventListener('DOMContentLoaded', function() {
 
 export function _getLastRouteStats() { return _lastRouteStats; }
 
+// Effective overlaps: the Template modal's per-job values when set, otherwise the
+// server config defaults. Both the footprint spacing and the auto speed must
+// read the same ones, or the UI disagrees with what the server exports.
+function _overlapFront() {
+  var tpl = getTplSettings();
+  return tpl ? tpl.overlap_front_pct : st._cfgOverlapFront;
+}
+function _overlapSide() {
+  var tpl = getTplSettings();
+  return tpl ? tpl.overlap_side_pct : st._cfgOverlapSide;
+}
+
 function _effectiveRouteAngle() {
   return st._routeAngleDeg !== null ? st._routeAngleDeg
        : (st._routeAngleAuto !== null ? st._routeAngleAuto : 0);
@@ -49,19 +63,14 @@ function _effectiveRouteAngle() {
 function _getRouteParams() {
   var d = st.drones.find(function(x) { return x.name === document.getElementById('dsel').value; });
   var H = parseFloat(document.getElementById('hgt').value) || 60;
-  if (!d) return null;
-  var p_m = d.pixel_pitch_um * 1e-6, f_m = d.focal_length_mm * 1e-3;
-  var fpAcross = H * d.image_width_px  * p_m / f_m;
-  var fpAlong  = H * d.image_height_px * p_m / f_m;
-  var tpl = getTplSettings();
-  var ovf = tpl ? tpl.overlap_front_pct : st._cfgOverlapFront;
-  var ovs = tpl ? tpl.overlap_side_pct  : st._cfgOverlapSide;
+  var fp = footprintM(d, H);
+  if (!fp) return null;
   return {
     angle:  _effectiveRouteAngle(),
-    stripM: fpAcross * (1 - ovs / 100),
-    photoM: fpAlong  * (1 - ovf / 100),
-    fpAcross: fpAcross,
-    fpAlong:  fpAlong,
+    stripM: fp.across * (1 - _overlapSide() / 100),
+    photoM: fp.along  * (1 - _overlapFront() / 100),
+    fpAcross: fp.across,
+    fpAlong:  fp.along,
   };
 }
 
@@ -446,14 +455,19 @@ export function setRouteAngleSilent(v) {
 function _autoSpeedMs() {
   var h = parseFloat(document.getElementById('hgt').value);
   var d = st.drones.find(function(x) { return x.name === document.getElementById('dsel').value; });
-  if (!d || isNaN(h) || h <= 0) return null;
-  var sensor_h_m   = d.image_height_px * d.pixel_pitch_um * 1e-6;
-  var footprint_m  = h * sensor_h_m / (d.focal_length_mm * 1e-3);
-  var trigger_m    = (1 - st._cfgOverlapFront / 100) * footprint_m;
-  return trigger_m / d.min_capture_interval_s;
+  // Must use the *effective* front overlap, not the config default: the server's
+  // resolve_strip_speed() reads the template-applied value, so reading the
+  // config one here made the displayed speed disagree with the exported one
+  // whenever the Template modal changed the overlap.
+  return autoSpeedMs(d, h, _overlapFront());
 }
 
-function _renderSpeedControl() {
+// Exported because the auto speed is derived from height and drone: whoever
+// changes those has to re-render it. form-controls.updateGsd() is the caller
+// (it used to hold an empty local stub of the same name, so the displayed auto
+// speed never tracked the height field), and main.init() calls it once the
+// drone list has loaded — before that _autoSpeedMs() has no drone and renders '—'.
+export function renderSpeedControl() {
   var isAuto = (st._speedMsOverride === null);
   document.getElementById('speed-auto-btn').classList.toggle('active', isAuto);
   var val = isAuto ? _autoSpeedMs() : st._speedMsOverride;
@@ -462,7 +476,7 @@ function _renderSpeedControl() {
 
 export function speedAuto() {
   st._speedMsOverride = null;
-  _renderSpeedControl();
+  renderSpeedControl();
   markDirty();
   _scheduleAccurateEstimate();
 }
@@ -470,73 +484,34 @@ export function speedAuto() {
 export function speedStep(dir) {
   var cur = st._speedMsOverride !== null ? st._speedMsOverride : (_autoSpeedMs() || 4.0);
   st._speedMsOverride = Math.max(0.1, Math.round((cur + dir * 0.1) * 10) / 10);
-  _renderSpeedControl();
+  renderSpeedControl();
   markDirty();
   _scheduleAccurateEstimate();
 }
 
 export function setSpeedSilent(v) {
   st._speedMsOverride = (v != null) ? v : null;
-  _renderSpeedControl();
+  renderSpeedControl();
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 (function _initAngleButtons() {
-  var _angleHoldTimer = null, _angleRepeatInterval = null;
-
-  function _stopRepeat() {
-    clearTimeout(_angleHoldTimer);
-    clearInterval(_angleRepeatInterval);
-    _angleHoldTimer = null; _angleRepeatInterval = null;
-    updateRouteOverlay();
-  }
-
-  function _startRepeat(dir) {
-    routeAngleStep(dir);
-    _angleHoldTimer = setTimeout(function() {
-      _angleRepeatInterval = setInterval(function() { routeAngleStep(dir); }, 80);
-    }, 350);
-  }
-
   ['route-minus', 'route-plus'].forEach(function(id) {
-    var btn = document.getElementById(id);
     var dir = id === 'route-plus' ? 1 : -1;
-    btn.addEventListener('mousedown', function(e) { e.preventDefault(); _startRepeat(dir); });
-    btn.addEventListener('touchstart', function(e) { e.preventDefault(); _startRepeat(dir); }, {passive: false});
-    ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(function(ev) {
-      btn.addEventListener(ev, _stopRepeat);
-    });
+    bindHoldRepeat(
+      document.getElementById(id),
+      function() { routeAngleStep(dir); },
+      {onStop: function() { updateRouteOverlay(); }}
+    );
   });
-
   _renderAngleControl();
 }());
 
 (function _initSpeedButtons() {
-  var _speedHoldTimer = null, _speedRepeatInterval = null;
-
-  function _stopRepeat() {
-    clearTimeout(_speedHoldTimer);
-    clearInterval(_speedRepeatInterval);
-    _speedHoldTimer = null; _speedRepeatInterval = null;
-  }
-
-  function _startRepeat(dir) {
-    speedStep(dir);
-    _speedHoldTimer = setTimeout(function() {
-      _speedRepeatInterval = setInterval(function() { speedStep(dir); }, 80);
-    }, 350);
-  }
-
   ['speed-minus', 'speed-plus'].forEach(function(id) {
-    var btn = document.getElementById(id);
     var dir = id === 'speed-plus' ? 1 : -1;
-    btn.addEventListener('mousedown', function(e) { e.preventDefault(); _startRepeat(dir); });
-    btn.addEventListener('touchstart', function(e) { e.preventDefault(); _startRepeat(dir); }, {passive: false});
-    ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(function(ev) {
-      btn.addEventListener(ev, _stopRepeat);
-    });
+    bindHoldRepeat(document.getElementById(id), function() { speedStep(dir); });
   });
-
-  _renderSpeedControl();
+  renderSpeedControl();
 }());

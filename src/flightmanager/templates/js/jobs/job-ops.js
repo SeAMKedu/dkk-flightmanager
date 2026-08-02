@@ -4,7 +4,7 @@ import { st } from '../core/state.js';
 import { map, lrs, clearAllLayers, resetMapToUserLocation } from '../map/map-init.js';
 import { escHtml, jobApiUrl } from '../core/utils.js';
 import { apiGet, apiPost, apiPatch, apiDelete } from '../core/api.js';
-import { confirmIfDirty, xbUpdate } from '../core/dirty-tracking.js';
+import { confirmIfDirty, markDirty, xbUpdate } from '../core/dirty-tracking.js';
 import { showError, clearError, updateFolderHint, updateGsd, setRadiusLinked,
          setSub, setSimpAuto, setSimpManual, _setEditedPoly,
          _setSec } from '../editor/form-controls.js';
@@ -19,13 +19,16 @@ import { restoreTplSettings } from '../panels/tpl-modal.js';
 import { hideExtModifiedNotice } from '../core/event-stream.js';
 // Circular — only called at runtime:
 import { startPreview } from '../editor/preview-runner.js';
-import { closeMapView, getMvMode, openMapView } from '../map/map-view.js';
+import { closeMapView, getMvMode, openMapView, rememberFolder } from '../map/map-view.js';
 import { cancelEdit } from '../editor/polygon-edit.js';
 import { _clearTakeoff, _renderTakeoffMarker } from '../editor/takeoff.js';
 
 export function openJob(path) {
   if (st.isRunning) return;
   if (getMvMode()) closeMapView();
+  // Opening a job counts as working in its folder, so a reload lands back on
+  // that folder's map rather than wherever the last map view happened to be.
+  rememberFolder(path.includes('/') ? path.split('/')[0] : null);
   confirmIfDirty(function() { st.mv.fromEditor = true; _doOpenJob(path); });
 }
 
@@ -283,7 +286,12 @@ export function initColorPalette(colors) {
 }
 
 document.getElementById('job-color').addEventListener('change', async function() {
-  if (!st._activeJob) return;
+  if (!st._activeJob) {
+    // Unsaved job: nothing to PATCH — the colour rides along on Save, so it
+    // must count as an unsaved change for the leave-confirm.
+    markDirty();
+    return;
+  }
   try {
     st._ownSavedJob = st._activeJob;
     await apiPatch(jobApiUrl(st._activeJob), {color: this.value});

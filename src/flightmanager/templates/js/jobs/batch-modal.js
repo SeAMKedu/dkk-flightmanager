@@ -3,8 +3,10 @@
 import { st } from '../core/state.js';
 import { escHtml } from '../core/utils.js';
 import { apiPost } from '../core/api.js';
+import { watchProgress } from '../core/sse.js';
 import { loadJobsList } from './jobs-panel.js';
 import { closeFolderDialog, submitFolder } from './card-menu.js';
+import { openModal, closeModal } from '../panels/modal-utils.js';
 
 var _batchType = 'parcels';
 
@@ -30,12 +32,12 @@ export function openBatchDialog() {
 
   document.getElementById('batch-form').style.display = 'flex';
   document.getElementById('batch-progress').style.display = 'none';
-  document.getElementById('batch-modal').classList.add('open');
+  openModal('batch-modal');
   _updateBatchCount();
 }
 
 export function closeBatchDialog() {
-  document.getElementById('batch-modal').classList.remove('open');
+  closeModal('batch-modal');
 }
 
 var _batchPlaceholders = {
@@ -116,26 +118,15 @@ export async function submitBatch() {
   } catch(e) {
     _batchError(e.detail || ('Network error: ' + e.message)); return;
   }
-  var sse = new EventSource('/api/progress/' + jobId);
-
-  sse.onmessage = function(ev) {
-    var data = JSON.parse(ev.data);
-    if (data.stage === 'keepalive') return;
-    if (data.stage === 'batch') {
+  watchProgress('/api/progress/' + jobId, {
+    onProgress: function(data) {
+      if (data.stage !== 'batch') return;
       document.getElementById('bpgfill').style.width = data.pct + '%';
       document.getElementById('bpgmsg').textContent = data.msg || '';
-    } else if (data.stage === 'done') {
-      sse.close();
-      _batchDone(data.payload);
-    } else if (data.stage === 'error') {
-      sse.close();
-      _batchError(data.msg || 'Unknown error');
-    }
-  };
-  sse.onerror = function() {
-    sse.close();
-    _batchError('Connection lost');
-  };
+    },
+    onDone: _batchDone,
+    onError: _batchError,
+  });
 }
 
 function _batchDone(payload) {

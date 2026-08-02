@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dkk-flightmanager"
-version = "1.10.1"
+version = "1.11.0"
 description = "DJI terrain-following flight manager for Finnish agricultural field surveys"
 requires-python = ">=3.11"
 dependencies = [
@@ -20,7 +20,9 @@ dependencies = [
     "uvicorn[standard]>=0.29",
     "jinja2>=3.0",
     "tomli-w>=1.0",
-    "mcp>=1.0",
+    # >=1.28.1 fixes PYSEC-2026-3483. Held below 2.0: mcp 2.x swaps httpx for
+    # httpx2 and drops pydantic-settings, which is a migration, not a patch.
+    "mcp>=1.28.1,<2",
     "filelock>=3.12",
     "skyfield>=1.49",
     "fpdf2>=2.7",

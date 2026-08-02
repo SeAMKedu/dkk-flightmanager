@@ -58,6 +58,12 @@ a3_additional_kohdeluokka = [42220, 42221, 42222, 42230, 42231, 42232, 42240, 42
 # CLI: --no-keepout
 offset_enabled = true         # subtract keep-out from survey polygon
 max_area_loss_pct = 30        # flag needs_review if more than this % lost to keep-out
+# Coverage-loss budget for the editor's "Auto" height button: it picks the
+# highest height whose keep-out loss stays at or below this.  Keep it well below
+# max_area_loss_pct — that one is the review threshold, so targeting it would
+# make Auto return a height that flags the job for review.  Lower = fly lower and
+# keep more of the field; higher = fly higher and finish faster.
+auto_height_budget_pct = 10
 # VLOS range (m) shown as two concentric dashed circles around the takeoff marker in the UI.
 # Purely informational — does not affect flight planning.
 vlos_range_m = 300

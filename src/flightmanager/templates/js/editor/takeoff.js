@@ -3,6 +3,8 @@
 import { map } from '../map/map-init.js';
 import { markDirty } from '../core/dirty-tracking.js';
 import { st } from '../core/state.js';
+// Circular — only called at runtime (from the dragend handler):
+import { updateRouteOverlay } from './route-planner.js';
 
 // Shared takeoff state lives in st.takeoff: auto ([lng,lat] suggested by server),
 // pt ([lng,lat] current, auto or user-dragged), userMoved (true once dragged),
@@ -73,6 +75,11 @@ export function _renderTakeoffMarker(lngLat) {
     st.takeoff.pt = [ll.lng, ll.lat];
     _hideVlos();
     markDirty();
+    // The home transit legs and the flight-time estimate are measured from the
+    // takeoff, so moving it invalidates both. Nothing subscribes to st.takeoff,
+    // so without this the route and the stats stay stale until some unrelated
+    // change happens to trigger the next preview.
+    updateRouteOverlay();
   });
   if (row) row.style.display = '';
   document.getElementById('takeoff-recalc-btn').disabled = false;
@@ -94,7 +101,11 @@ export function _clearTakeoff() {
 
 // Eye-toggle for takeoff marker (not in lrs, handled separately)
 document.getElementById('leg-takeoff').addEventListener('click', function() {
+  // Toggle the class even with no marker on the map, so the button never
+  // desyncs from what it claims: _renderTakeoffMarker() reads this 'off' state
+  // when a marker later appears.
+  var off = this.classList.toggle('off');
   if (!_takeoffMarker) return;
-  if (this.classList.toggle('off')) { map.removeLayer(_takeoffMarker); _hideVlos(); }
+  if (off) { map.removeLayer(_takeoffMarker); _hideVlos(); }
   else _takeoffMarker.addTo(map);
 });

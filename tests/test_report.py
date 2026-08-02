@@ -50,16 +50,19 @@ def test_edge_and_circle_extent():
 
 
 def test_sorted_routable_orders_and_excludes():
+    # route_index is precomputed upstream (job_store.attach_route_index); a
+    # skipped or takeoff-less job never gets one, so filtering on it alone
+    # already excludes them — report.py doesn't re-check skipped/takeoff itself.
     cards = [
-        {"name": "b", "sort_order": 1, "takeoff_point_4326": [0, 0]},
-        {"name": "a", "sort_order": 0, "takeoff_point_4326": [0, 0]},
+        {"name": "b", "route_index": 2, "takeoff_point_4326": [0, 0]},
+        {"name": "a", "route_index": 1, "takeoff_point_4326": [0, 0]},
         {
             "name": "skip",
-            "sort_order": 2,
+            "route_index": None,
             "takeoff_point_4326": [0, 0],
             "skipped": True,
         },
-        {"name": "noto", "sort_order": 3, "takeoff_point_4326": None},
+        {"name": "noto", "route_index": None, "takeoff_point_4326": None},
     ]
     out = report._sorted_routable(cards)
     assert [c["name"] for c in out] == ["a", "b"]

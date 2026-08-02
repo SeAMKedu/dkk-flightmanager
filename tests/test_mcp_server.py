@@ -133,22 +133,6 @@ def test_reorder_route_cross_folder_rejected(out_dir):
     assert "error" in json.loads(mcp.reorder_route([a, b]))
 
 
-def test_route_rename(out_dir):
-    a = _job(out_dir, "trip", "alpha", sort_order=0)
-    b = _job(out_dir, "trip", "bravo", sort_order=1)
-    res = json.loads(mcp.route_rename([a, b], date="20260608"))
-    assert res["ok"]
-    assert [e["path"] for e in res["renamed"]] == [
-        "trip/20260608-01-alpha",
-        "trip/20260608-02-bravo",
-    ]
-
-
-def test_route_rename_bad_date(out_dir):
-    a = _job(out_dir, "trip", "alpha", sort_order=0)
-    assert "error" in json.loads(mcp.route_rename([a], date="2026-6-8"))
-
-
 def test_rename_folder(out_dir):
     _job(out_dir, "alpha", "j", sort_order=0)
     res = json.loads(mcp.rename_folder("alpha", "beta"))

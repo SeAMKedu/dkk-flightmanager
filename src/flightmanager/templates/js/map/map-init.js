@@ -6,6 +6,30 @@ import { markDirty } from '../core/dirty-tracking.js';
 import { _setEditedPoly } from '../editor/form-controls.js';
 
 export var map = L.map('map', {preferCanvas:true}).setView([64.5, 26.0], 5);
+
+var _resizePump = 0;
+
+/**
+ * Keep Leaflet's cached container size in step with a CSS panel slide.
+ *
+ * Both side panels animate their width (#sb over 180 ms entering/leaving the map
+ * view, #jp over 200 ms when collapsed), so the map container grows or shrinks
+ * across the whole transition. Leaflet only learns its container changed when it
+ * is told: a single invalidateSize() fired at the start measures the *pre*-slide
+ * size, which leaves the newly exposed strip blank and every click offset by the
+ * panel width until the next pan or window resize. Pumping per frame for the
+ * duration keeps tiles filling in as it moves; ~11 frames, and the extra tiles
+ * are the ones the final size needs anyway. rAF (not a timer) is the right clock
+ * here — a hidden tab pauses frames and the CSS transition together.
+ */
+export function pumpMapResize(durationMs) {
+  cancelAnimationFrame(_resizePump);
+  var end = performance.now() + (durationMs || 180) + 30;
+  (function step() {
+    map.invalidateSize({ pan: false, debounceMoveend: true });
+    if (performance.now() < end) _resizePump = requestAnimationFrame(step);
+  })();
+}
 var _baseOSM = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
   {attribution:'&copy; OpenStreetMap', maxZoom:19});
 var _baseOrto = null;

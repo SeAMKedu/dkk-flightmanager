@@ -2,11 +2,12 @@
   "name": "dkk-flightmanager-ui",
   "version": "1.8.0",
   "private": true,
-  "description": "Lint config for the flightmanager browser UI (ES modules in src/flightmanager/templates/js)",
+  "description": "Lint config + unit tests for the flightmanager browser UI (ES modules in src/flightmanager/templates/js)",
   "type": "module",
   "scripts": {
-    "lint": "eslint src/flightmanager/templates/js",
-    "lint:fix": "eslint src/flightmanager/templates/js --fix"
+    "lint": "eslint src/flightmanager/templates/js tests/js",
+    "lint:fix": "eslint src/flightmanager/templates/js tests/js --fix",
+    "test": "node --test tests/js/*.test.js"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

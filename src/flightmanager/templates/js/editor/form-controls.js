@@ -1,6 +1,7 @@
 // ── Form controls: GSD, radius, subcategory, simplify, poly state ─────────────
 
 import { st } from '../core/state.js';
+import { gsdCmFromHeight } from '../core/camera.js';
 import { getTplSettings } from '../panels/tpl-modal.js';
 import { map, clearAllLayers, resetMapToUserLocation } from '../map/map-init.js';
 import { markDirty, confirmIfDirty } from '../core/dirty-tracking.js';
@@ -11,7 +12,9 @@ import { renderStatus } from '../panels/status-panel.js';
 import { startPreview } from './preview-runner.js';
 import { closeMapView, getMvMode } from '../map/map-view.js';
 import { hideExtModifiedNotice } from '../core/event-stream.js';
-import { setSpeedSilent, setRouteAngleSilent, _clearRouteLayer, updateRouteStats } from './route-planner.js';
+import { setSpeedSilent, setRouteAngleSilent, _clearRouteLayer, updateRouteStats,
+         renderSpeedControl } from './route-planner.js';
+import { setAutoHeightSilent } from './auto-height.js';
 import { hideStaleNotice, _setColorPicker, clearActiveJob } from '../jobs/job-ops.js';
 import { cancelEdit } from './polygon-edit.js';
 
@@ -40,9 +43,11 @@ export function updateGsd() {
   var h = parseFloat(document.getElementById('hgt').value);
   var d = st.drones.find(function(x){return x.name === document.getElementById('dsel').value;});
   var el = document.getElementById('gsdv');
-  if (!d || isNaN(h)) { el.textContent = '—'; return; }
-  el.textContent = (h * d.pixel_pitch_um / (d.focal_length_mm * 10)).toFixed(2);
-  if (st._speedMsOverride === null) _renderSpeedControl();
+  var gsd = gsdCmFromHeight(d, h);
+  if (gsd === null) { el.textContent = '—'; return; }
+  el.textContent = gsd.toFixed(2);
+  // Auto speed is derived from the height, so it has to re-render with it.
+  if (st._speedMsOverride === null) renderSpeedControl();
 }
 
 // Module-local state with getter/setter exports for cross-module access
@@ -107,9 +112,14 @@ function _simpRender() {
   document.getElementById('simp-plus').disabled  = !_simpAuto && _simpIdx === _simpSteps.length - 1;
   document.getElementById('simp-val').textContent = _simpAuto ? '—' : (_simpSteps[_simpIdx] === 0 ? 'off' : _simpSteps[_simpIdx] + ' m');
 }
+// None of the simplify setters call clearPolyEdit: an edited polygon is
+// simplified in place by _synth_survey_geom, so switching auto<->manual re-runs
+// the preview at the new tolerance without discarding the user's shape. (Before
+// that path simplified at all, discarding was the only way this control appeared
+// to do anything on a custom polygon.)
 export function setSimpAuto(silent) {
   _simpAuto = true; _simpRender();
-  if (!silent) { clearPolyEdit(); scheduleAutoUpdate(); }
+  if (!silent) scheduleAutoUpdate();
 }
 export function setSimpManual(v, silent) {
   _simpAuto = false;
@@ -119,34 +129,31 @@ export function setSimpManual(v, silent) {
     if (Math.abs(_simpSteps[i] - v) < Math.abs(_simpSteps[best] - v)) best = i;
   }
   _simpIdx = best; _simpRender();
-  if (!silent) { clearPolyEdit(); scheduleAutoUpdate(); }
+  if (!silent) scheduleAutoUpdate();
 }
 export function simpStep(dir) {
   _simpAuto = false;
   _simpIdx = Math.max(0, Math.min(_simpSteps.length - 1, _simpIdx + dir));
-  _simpRender(); clearPolyEdit(); scheduleAutoUpdate();
+  _simpRender(); scheduleAutoUpdate();
 }
 export function getSimplify() {
   return _simpAuto ? 'auto' : String(_simpSteps[_simpIdx]);
 }
 _simpRender();
 
-// Speed control render — called from updateGsd
-function _renderSpeedControl() {
-  // Delegate to route-planner when auto mode; no-op until route-planner is loaded.
-  // route-planner exports setSpeedSilent; _renderSpeedControl is internal to route-planner.
-  // We only need to trigger the display update from here in GSD context.
-  // The route-planner handles its own render on speed changes.
-}
-
 // ── Polygon state helpers ─────────────────────────────────────────────────────
 // Clear the custom polygon only when the polygon was established WITH IDs present.
 // If the polygon was drawn/loaded while IDs were empty, changing IDs afterwards
 // should keep the polygon as the survey area.  Only the explicit Reset button
 // truly discards a custom polygon.
-['kochk','dsel'].forEach(function(id){
-  document.getElementById(id).addEventListener('change', clearPolyEdit);
-});
+// Note kochk (keep-out subtraction) is deliberately NOT in this list. Toggling
+// keep-out used to discard a hand-edited polygon, so flipping it to compare cost
+// the user their edits. The custom-polygon path honours the checkbox on its own
+// (_synth_survey_geom only clips when home_safety.offset_enabled), so the edited
+// shape can stay and simply stop being clipped. The trade-off is that keep-out
+// bites already baked into an edited polygon are not restored by unchecking it —
+// use Reset polygon to re-derive from the IDs.
+document.getElementById('dsel').addEventListener('change', clearPolyEdit);
 document.getElementById('pids').addEventListener('input', clearPolyEdit);
 document.getElementById('kids').addEventListener('input', clearPolyEdit);
 
@@ -232,6 +239,7 @@ export function _doNewJob() {
   document.getElementById('offset').value = 0;
   setSpeedSilent(null);
   setRouteAngleSilent(null);
+  setAutoHeightSilent(false);
   st._routeAngleAuto = null;
   _clearRouteLayer();
   updateRouteStats(null);

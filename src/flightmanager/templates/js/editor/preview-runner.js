@@ -1,7 +1,9 @@
 // ── Preview & Export runners ──────────────────────────────────────────────────
 
 import { st } from '../core/state.js';
-import { apiPost } from '../core/api.js';
+import { apiPost, apiPatch } from '../core/api.js';
+import { jobApiUrl } from '../core/utils.js';
+import { watchProgress } from '../core/sse.js';
 import { xbUpdate } from '../core/dirty-tracking.js';
 import { getParams, showError, clearError } from './form-controls.js';
 import { onPreviewDone } from '../map/map-layers.js';
@@ -28,6 +30,21 @@ export async function startExport() {
   clearError();
   var jn = document.getElementById('jname').value.trim();
   if (!jn) { showError('Enter a job name.'); return; }
+  // Name changed on an existing job: rename the job dir first so Save
+  // overwrites it in place. Exporting straight under the new name would
+  // create a copy and leave the old job behind, with no sort_order on
+  // the copy (it drops to the end of the list).
+  if (st._activeJob && st._activeJob.split('/').pop() !== jn) {
+    try {
+      var r = await apiPatch(jobApiUrl(st._activeJob), {new_name: jn});
+      st._activeJob = r.path;
+      st._ownSavedJob = r.path;
+    } catch(e) {
+      if (e.status !== 404) {  // 404 = dir gone externally; export recreates it
+        showError(e.detail || ('Rename failed: ' + e.message)); return;
+      }
+    }
+  }
   if (st.editMode) {
     // import saveEdit at runtime to avoid circular issues
     var pe = await import('./polygon-edit.js');
@@ -66,29 +83,14 @@ async function runJob(endpoint, params, label, onDone) {
   console.log('[' + label + '] job_id=' + jid);
 
   if (st.currentSSE) st.currentSSE.close();
-  st.currentSSE = new EventSource('/api/progress/' + jid);
-
-  st.currentSSE.onmessage = function(e) {
-    var d;
-    try { d = JSON.parse(e.data); } catch { console.error('SSE parse error', e.data); return; }
-    console.log('[sse]', d.stage, d.pct + '%', d.msg || '');
-    if (d.stage === 'keepalive') return;
-    if (d.stage === 'error') {
-      st.currentSSE.close(); onErr(d.msg);
-    } else if (d.stage === 'done') {
-      st.currentSSE.close(); finishRun(); onDone(d.payload);
-    } else {
+  st.currentSSE = watchProgress('/api/progress/' + jid, {
+    onProgress: function(d) {
       showPg(true, d.pct, d.msg);
       showToast(null, d.pct, d.msg);
-    }
-  };
-
-  st.currentSSE.onerror = function(ev) {
-    console.error('[sse] onerror', ev, 'readyState='+st.currentSSE.readyState);
-    if (st.currentSSE.readyState === EventSource.CLOSED) return;
-    st.currentSSE.close();
-    onErr('SSE connection lost (check server terminal for details).');
-  };
+    },
+    onDone: function(payload) { finishRun(); onDone(payload); },
+    onError: onErr,
+  });
 }
 
 function showPg(on, pct, msg) {
@@ -100,15 +102,18 @@ function showPg(on, pct, msg) {
 }
 function showToast(title, pct, msg) {
   var t = document.getElementById('toast');
-  t.style.display = 'block';
+  t.classList.add('show');
   if (title) document.getElementById('ttitle').textContent = title;
   document.getElementById('tfill').style.width = (pct||0) + '%';
   document.getElementById('tmsg').textContent = msg || '';
 }
+function hideToast() {
+  document.getElementById('toast').classList.remove('show');
+}
 function finishRun() {
   st.isRunning = false;
   // xb state is owned by each completion callback (onPreviewDone/onSaveDone/onErr)
-  document.getElementById('toast').style.display = 'none';
+  hideToast();
   showPg(false, 0, '');
   if (st._pendingPreview) { st._pendingPreview = false; startPreview(); }
 }
@@ -116,8 +121,27 @@ function onErr(msg) {
   console.error('[err]', msg);
   finishRun();
   xbUpdate();
-  document.getElementById('toast').style.display = 'none';
+  hideToast();
   showError(msg);
+}
+
+// A finished save otherwise announced itself only by the Save button going
+// disabled (it is not dirty any more) — a 40%-opacity fade is easy to miss, and
+// the button is already green, so a plain colour flash would say nothing. Swap
+// the label for a beat instead. Timer-guarded so two saves in a row can't leave
+// the button stuck reading "Saved".
+var _savedTimer = null;
+function flashSaved() {
+  var b = document.getElementById('xb');
+  if (!b) return;
+  clearTimeout(_savedTimer);
+  if (!b.dataset.label) b.dataset.label = b.textContent;
+  b.textContent = '✓ Saved';
+  b.classList.add('saved');
+  _savedTimer = setTimeout(function() {
+    b.classList.remove('saved');
+    b.textContent = b.dataset.label;
+  }, 1100);
 }
 
 // ── Save completion callback ──────────────────────────────────────────────────
@@ -128,6 +152,7 @@ async function onSaveDone(payload) {
   st._ownSavedJob = st._activeJob;
   st._dirty = false;
   xbUpdate();
+  flashSaved();
   if (payload.stats) {
     st._waypointMode = !!payload.stats.waypoint_mode;
     renderStatus(payload.stats);

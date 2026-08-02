@@ -10,6 +10,7 @@ import pytest
 
 from flightmanager.storage.job_store import (
     UnsafePathError,
+    attach_route_index,
     best_polygon,
     check_cache_staleness,
     is_folder_dir,
@@ -19,6 +20,7 @@ from flightmanager.storage.job_store import (
     read_job_card,
     resolve_folder_dir,
     resolve_job_dir,
+    route_indices,
     safe_path_segment,
     scan_jobs,
 )
@@ -738,3 +740,149 @@ class TestApplyRouteOrder:
         b = self._make(tmp_path, "f2", "b", 0)
         with pytest.raises(ValueError, match="same folder"):
             apply_route_order(tmp_path, [a, b])
+
+    def test_skipped_unlisted_sibling_keeps_sort_order(self, tmp_path):
+        """A skipped sibling not in the reorder list keeps its slot instead of
+        being cleared — it should reclaim a sane position when un-skipped later."""
+        from flightmanager.storage.job_store import (
+            apply_route_order,
+            load_params,
+            save_params,
+        )
+
+        a = self._make(tmp_path, "trip", "a", 0)
+        self._make(tmp_path, "trip", "b", 1)
+        c_dir = tmp_path / "trip" / "c"
+        c_dir.mkdir(parents=True)
+        save_params(c_dir, {"job_name": "c", "sort_order": 2, "skipped": True})
+
+        apply_route_order(tmp_path, [a])  # "b" and "c" both unlisted
+
+        assert load_params(tmp_path / "trip" / "b").get("sort_order") is None
+        assert load_params(tmp_path / "trip" / "c").get("sort_order") == 2
+
+
+# ---------------------------------------------------------------------------
+# attach_route_index
+# ---------------------------------------------------------------------------
+
+
+class TestAttachRouteIndex:
+    def _card(self, name, sort_order=None, takeoff=True, skipped=False):
+        return {
+            "name": name,
+            "sort_order": sort_order,
+            "skipped": skipped,
+            "takeoff_point_4326": [25.0, 62.0] if takeoff else None,
+        }
+
+    def test_ranks_by_sort_order(self):
+        cards = [self._card("b", 1), self._card("a", 0), self._card("c", 2)]
+        attach_route_index(cards)
+        by_name = {c["name"]: c["route_index"] for c in cards}
+        assert by_name == {"a": 1, "b": 2, "c": 3}
+
+    def test_skipped_gets_no_index(self):
+        cards = [self._card("a", 0), self._card("b", 1, skipped=True)]
+        attach_route_index(cards)
+        assert cards[0]["route_index"] == 1
+        assert cards[1]["route_index"] is None
+
+    def test_unrouted_gets_no_index(self):
+        cards = [self._card("a", 0), self._card("b", None)]
+        attach_route_index(cards)
+        assert cards[0]["route_index"] == 1
+        assert cards[1]["route_index"] is None
+
+    def test_no_takeoff_gets_no_index(self):
+        cards = [self._card("a", 0), self._card("b", 1, takeoff=False)]
+        attach_route_index(cards)
+        assert cards[0]["route_index"] == 1
+        assert cards[1]["route_index"] is None
+
+    def test_gaps_are_compacted_not_preserved(self):
+        """Deleting a mid-route job leaves a gap in sort_order; route_index ranks
+        without it (the bug the whole plan is fixing)."""
+        cards = [self._card("a", 0), self._card("c", 10)]
+        attach_route_index(cards)
+        assert [c["route_index"] for c in cards] == [1, 2]
+
+    def test_tie_break_by_name(self):
+        cards = [self._card("b", 0), self._card("a", 0)]
+        attach_route_index(cards)
+        by_name = {c["name"]: c["route_index"] for c in cards}
+        assert by_name == {"a": 1, "b": 2}
+
+
+# ---------------------------------------------------------------------------
+# route_indices
+# ---------------------------------------------------------------------------
+
+
+class TestRouteIndices:
+    def test_looks_up_across_folders(self, tmp_path):
+        from flightmanager.storage.job_store import save_params
+
+        for i, name in enumerate(["a", "b"]):
+            d = tmp_path / "trip" / name
+            d.mkdir(parents=True)
+            save_params(
+                d,
+                {
+                    "job_name": name,
+                    "sort_order": i,
+                    "takeoff_point_4326": [25.0, 62.0],
+                },
+            )
+        root = tmp_path / "solo"
+        root.mkdir()
+        save_params(
+            root, {"job_name": "solo", "sort_order": 0, "takeoff_point_4326": [1, 1]}
+        )
+
+        result = route_indices(tmp_path, ["trip/a", "trip/b", "solo"])
+        assert result == {"trip/a": 1, "trip/b": 2, "solo": 1}
+
+    def test_missing_path_absent(self, tmp_path):
+        result = route_indices(tmp_path, ["ghost"])
+        assert result == {}
+
+
+class TestTierSortKey:
+    """List ordering: an explicit sort_order places a job, takeoff or not.
+
+    A freshly merged job has a slot (assigned by /api/merge, which shifts its
+    later siblings to make room) but no takeoff until it is saved. Requiring a
+    takeoff for tier 0 sent it to the bottom of the list, so the merge opened a
+    slot that the sort then ignored.
+    """
+
+    @staticmethod
+    def _key(**kw):
+        from flightmanager.storage.job_store import _tier_sort_key
+
+        return _tier_sort_key(kw)
+
+    def test_sort_order_without_takeoff_is_tier_0(self):
+        assert self._key(sort_order=3)[0] == 0
+
+    def test_freshly_merged_job_sorts_between_its_sources(self):
+        src_a = self._key(sort_order=1, takeoff_point_4326=[22.8, 62.7])
+        merged = self._key(sort_order=2)  # no takeoff yet
+        src_b = self._key(sort_order=3, takeoff_point_4326=[22.8, 62.7])
+        assert src_a < merged < src_b
+
+    def test_routed_jobs_still_precede_unrouted_ready_ones(self):
+        routed = self._key(sort_order=9, takeoff_point_4326=[22.8, 62.7])
+        ready = self._key(takeoff_point_4326=[22.8, 62.7])
+        assert routed < ready
+
+    def test_ready_beats_exported_beats_untouched(self):
+        ready = self._key(takeoff_point_4326=[22.8, 62.7])
+        exported = self._key()
+        untouched = self._key(untouched=True)
+        assert ready < exported < untouched
+
+    def test_sort_order_zero_is_not_treated_as_missing(self):
+        """0 is a real slot — a falsy-check here would demote the first job."""
+        assert self._key(sort_order=0)[0] == 0

@@ -5,6 +5,7 @@
 // reloads the list and re-scans (banner hides when nothing is stale).
 
 import { apiGet, apiPost } from '../core/api.js';
+import { watchProgress } from '../core/sse.js';
 import { loadJobsList } from '../jobs/jobs-panel.js';
 import { showError } from '../editor/form-controls.js';
 
@@ -52,29 +53,26 @@ export async function refreshAllStale() {
     return;
   }
 
-  var sse = new EventSource('/api/progress/' + data.job_id);
-  sse.onmessage = function (ev) {
-    var d = JSON.parse(ev.data);
-    if (d.stage === 'keepalive') return;
-    if (d.stage === 'refresh') {
+  watchProgress('/api/progress/' + data.job_id, {
+    onProgress: function (d) {
+      if (d.stage !== 'refresh') return;
       var msg = document.getElementById('rb-msg');
       if (msg) msg.textContent = d.msg || 'Refreshing…';
-    } else if (d.stage === 'done') {
-      sse.close(); _busy = false; _dismissed = false;
-      var p = d.payload || {};
+    },
+    onDone: function (p) {
+      _busy = false; _dismissed = false;
+      p = p || {};
       banner.innerHTML = '<span class="rb-text">Refreshed ' + (p.recomputed || 0) + ' job'
         + ((p.recomputed === 1) ? '' : 's')
         + (p.flipped ? ' — ' + p.flipped + ' changed flight-ready/review status' : '')
         + (p.failed ? ' — ' + p.failed + ' failed' : '') + '.</span>';
       loadJobsList();
       setTimeout(checkStaleJobs, 1500);  // re-scan; hides banner if all clear
-    } else if (d.stage === 'error') {
-      sse.close(); _busy = false;
-      showError('Refresh failed: ' + (d.msg || 'unknown'));
+    },
+    onError: function (msg) {
+      _busy = false;
+      showError('Refresh failed: ' + (msg || 'unknown'));
       checkStaleJobs();
-    }
-  };
-  sse.onerror = function () {
-    if (sse.readyState === EventSource.CLOSED) _busy = false;
-  };
+    },
+  });
 }

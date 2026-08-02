@@ -7,7 +7,7 @@ import { defaultJobName, updateFolderHint, updateGsd, setSub, setSimpManual,
          clearPolyEdit, onIdBlur, simpStep, setSimpAuto, scheduleAutoUpdate,
          getParams, showError, clearError, parseIds } from '../editor/form-controls.js';
 import { markDirty, confirmIfDirty, hideConfirmModal } from './dirty-tracking.js';
-import { setJpOpen, toggleJp, loadJobsList } from '../jobs/jobs-panel.js';
+import { setJpOpen, toggleJp, loadJobsList, _jobsCache } from '../jobs/jobs-panel.js';
 import { renderStatus } from '../panels/status-panel.js';
 import { openSettings, closeSettings, discardSettings, saveSettings, cfgSearch, openAbout, closeAbout } from '../panels/settings-panel.js';
 import { _initBaseLayers } from '../map/map-init.js';
@@ -19,21 +19,22 @@ import { openJob, goBackToMap, revealJob, cloneJob, confirmDeleteJob, deleteJob,
          toggleColorPopup, _applyColor, initColorPalette } from '../jobs/job-ops.js';
 import { showFolderOnMap, openMapView, closeMapView, mvOpenJob, mvToggleSkip,
          mvDeleteJob, toggleMvRoute, mvMerge, mvBulkMove, mvBulkDelete, mvClearSel,
-         mvAutoRoute } from '../map/map-view.js';
+         mvAutoRoute, lastFolder } from '../map/map-view.js';
 import { toggleJobSelection, clearSelection, openMergeModal, closeMergeModal, submitMerge } from '../jobs/multi-select.js';
 import { closeCardMenu, createFolder, closeFolderDialog, submitFolder, showMoveMenu, doMoveJob } from '../jobs/card-menu.js';
 import { autoSortFolder, closeRouteConfirmModal } from '../jobs/drag-reorder.js';
-import { bulkMove, bulkDelete, exportKml, exportPdf, openGoogleMaps, routeRename,
-         exportRoute, closeExportRouteModal, submitExportRoute,
+import { bulkMove, bulkDelete, exportKml, exportPdf, openGoogleMaps,
+         exportRoute, closeExportRouteModal, submitExportRoute, updateExportRouteExample,
          unifiedMerge, unifiedBulkMove, unifiedBulkDelete, unifiedClearSel } from '../jobs/bulk-ops.js';
 import { openBatchDialog, closeBatchDialog, setBatchType, submitBatch } from '../jobs/batch-modal.js';
 import { routeAngleAuto, routeAngleStep, speedAuto, speedStep } from '../editor/route-planner.js';
+import { autoHeight } from '../editor/auto-height.js';
 import { onStatModeChange, _mvStatJobClick } from '../forecast/stat-view.js';
 import { _rtkStationClick, _rtkStationHover } from '../forecast/rtk-stations.js';
 import { _initEventStream, showExtModifiedNotice, hideExtModifiedNotice, reloadCurrentJob } from './event-stream.js';
 import { _cpSetFromHex, _syncPaletteActive } from '../panels/color-picker.js';
-import { closeDeleteModal, confirmDeleteAction, closeMoveModal, submitNewFolderMove,
-         closeRouteRenameModal, confirmRouteRenameAction } from '../panels/modal-utils.js';
+import { closeDeleteModal, confirmDeleteAction, closeMoveModal,
+         submitNewFolderMove } from '../panels/modal-utils.js';
 import { clearMeasurements } from '../map/measurement.js';
 import { initCesiumView, toggle3dView } from '../three-d/cesium-view.js';
 import { openTplModal, closeTplModal, tplTab, initTplModal, initTplDefaults } from '../panels/tpl-modal.js';
@@ -87,14 +88,13 @@ Object.assign(window, {
 
   // modal-utils
   closeDeleteModal, confirmDeleteAction, closeMoveModal, submitNewFolderMove,
-  closeRouteRenameModal, confirmRouteRenameAction,
 
   // drag-reorder
   autoSortFolder, closeRouteConfirmModal,
 
   // bulk-ops
-  bulkMove, bulkDelete, exportKml, exportPdf, openGoogleMaps, routeRename,
-  exportRoute, closeExportRouteModal, submitExportRoute,
+  bulkMove, bulkDelete, exportKml, exportPdf, openGoogleMaps,
+  exportRoute, closeExportRouteModal, submitExportRoute, updateExportRouteExample,
   unifiedMerge, unifiedBulkMove, unifiedBulkDelete, unifiedClearSel,
 
   // batch-modal
@@ -102,6 +102,9 @@ Object.assign(window, {
 
   // route-planner
   routeAngleAuto, routeAngleStep, speedAuto, speedStep,
+
+  // auto-height
+  autoHeight,
 
   // stat-view
   onStatModeChange, _mvStatJobClick,
@@ -176,9 +179,24 @@ async function init() {
   renderStatus(null);
   focusArea();
   setJpOpen(localStorage.getItem('jp-open') !== 'false');
-  loadJobsList();
+  await loadJobsList();
+  _restoreLastView();
   _initEventStream();
   checkStaleJobs();
+}
+
+// Open where the user left off: the map for the folder they were last working
+// in. With an output dir full of jobs, landing in a blank new-job editor every
+// time means a click to get out of it. A first run has nothing to put on a map,
+// so it falls through to the editor the app has always started in — which is
+// also the right screen when the answer is "make your first job".
+function _restoreLastView() {
+  if (!_jobsCache.length) return;
+  var want = lastFolder();
+  // The folder may have been renamed or deleted since it was recorded; an
+  // unknown one falls back to the root map rather than an empty view.
+  var known = want && _jobsCache.some(function(j) { return (j.folder || null) === want; });
+  openMapView(known ? want : null, {instant: true});
 }
 
 init();
