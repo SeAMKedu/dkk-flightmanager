@@ -423,7 +423,7 @@ When `flightmanager serve` is running, the MCP server is mounted at `/mcp/sse` i
 
 **Claude Code:**
 ```bash
-claude mcp add jobmaker --url http://localhost:8765/mcp/sse
+claude mcp add flightmanager --url http://localhost:8765/mcp/sse
 ```
 
 **Claude Desktop** — add to the config file for your platform:
@@ -437,7 +437,7 @@ claude mcp add jobmaker --url http://localhost:8765/mcp/sse
 ```json
 {
   "mcpServers": {
-    "jobmaker": {
+    "flightmanager": {
       "url": "http://localhost:8765/mcp/sse"
     }
   }
@@ -457,7 +457,7 @@ flightmanager mcp --config /path/to/config.toml
 
 **Claude Code:**
 ```bash
-claude mcp add jobmaker -- flightmanager mcp
+claude mcp add flightmanager -- flightmanager mcp
 ```
 
 **Claude Desktop** — use the config file path from the table above, with the platform-appropriate binary path:
@@ -466,7 +466,7 @@ macOS / Linux:
 ```json
 {
   "mcpServers": {
-    "jobmaker": {
+    "flightmanager": {
       "command": "/path/to/project/.venv/bin/flightmanager",
       "args": ["mcp"],
       "env": { "MML_API_KEY": "your-key-here" }
@@ -479,7 +479,7 @@ Windows:
 ```json
 {
   "mcpServers": {
-    "jobmaker": {
+    "flightmanager": {
       "command": "C:\\path\\to\\project\\.venv\\Scripts\\flightmanager.exe",
       "args": ["mcp"],
       "env": { "MML_API_KEY": "your-key-here" }
