@@ -1,9 +1,10 @@
-"""Config editor API: GET /api/settings, PATCH /api/settings, DELETE /api/settings/override.
+"""Config editor API: GET /api/settings, PATCH /api/settings.
 
 Schema is generated dynamically from Pydantic model JSON schemas + curated _FIELD_META.
-Adding a new field to a config model causes it to appear automatically in the editor
-(with an auto-generated label); add an entry to _FIELD_META to give it a proper label,
-unit, and description.
+Adding a new field to a config model causes it to appear automatically in the editor,
+so every visible field needs a _FIELD_META entry giving it a proper label, unit and
+description -- ``tests/test_settings_schema.py`` fails when one is missing, rather than
+letting a raw ``Some Field Name`` label ship.
 """
 
 from __future__ import annotations
@@ -14,12 +15,13 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 import flightmanager.web._server_state as _st
+from flightmanager.config import FINISH_ACTIONS, RC_LOST_ACTIONS
 
 router = APIRouter()
 
 
 # ---------------------------------------------------------------------------
-# Curated field metadata — labels, units, descriptions, and type overrides.
+# Curated field metadata: labels, units, descriptions, and type overrides.
 # Keys are dotted paths: "section_id.field_name" or bare "field_name" for top-level.
 # Any key present here overrides the auto-generated value for that attribute.
 # ---------------------------------------------------------------------------
@@ -46,6 +48,11 @@ _FIELD_META: dict[str, dict[str, Any]] = {
         "unit": "m",
         "description": "Initial climb height before the drone begins moving toward the survey area.",
     },
+    "flight.rth_height_m": {
+        "label": "Return-to-home altitude",
+        "unit": "m",
+        "description": "Altitude the drone climbs to before flying home. Must clear every obstacle on the RTH path. Overridable per job in Template Settings.",
+    },
     "flight.transitional_speed_ms": {
         "label": "Transit speed",
         "unit": "m/s",
@@ -64,7 +71,7 @@ _FIELD_META: dict[str, dict[str, Any]] = {
     "flight.auto_flight_speed_ms": {
         "label": "Strip flight speed override",
         "unit": "m/s",
-        "description": "Speed along mapping strips. Leave blank for auto mode (calculated per flight from altitude, overlap, and drone capture interval). Set a fixed value only to override — e.g. to slow down in strong winds.",
+        "description": "Speed along mapping strips. Leave blank for auto mode (calculated per flight from altitude, overlap, and drone capture interval). Set a fixed value only to override, e.g. to slow down in strong winds.",
         "nullable": True,
     },
     "flight.dsm_margin_m": {
@@ -72,16 +79,29 @@ _FIELD_META: dict[str, dict[str, Any]] = {
         "unit": "m",
         "description": "Extra margin around the survey polygon in the embedded terrain model. Covers the RTH path and takeoff area.",
     },
+    # Options come from config.py's FINISH_ACTIONS / RC_LOST_ACTIONS so they cannot
+    # drift from the model (or the DJI spec) again.
     "flight.finish_action": {
         "label": "Finish action",
         "type": "enum",
-        "options": ["goHome", "hover", "autoLand", "gotoFirstWaypoint", "noAction"],
+        "options": list(FINISH_ACTIONS),
+        "option_labels": {
+            "goHome": "Return to home",
+            "noAction": "Exit route, stay put",
+            "autoLand": "Land on the spot",
+            "gotoFirstWaypoint": "Fly to first waypoint",
+        },
         "description": "What the drone does after completing all waypoints.",
     },
     "flight.rc_lost_action": {
         "label": "RC lost action",
         "type": "enum",
-        "options": ["goBack", "hover", "autoLand"],
+        "options": list(RC_LOST_ACTIONS),
+        "option_labels": {
+            "goBack": "Return to home",
+            "landing": "Land immediately",
+            "hover": "Hover in place",
+        },
         "description": "What the drone does if the remote controller link is lost during the mission.",
     },
     # ── Safety ────────────────────────────────────────────────────────────────
@@ -137,7 +157,7 @@ _FIELD_META: dict[str, dict[str, Any]] = {
     "polygon.survey_offset_m": {
         "label": "Survey offset",
         "unit": "m",
-        "description": "Push (+) or pull (–) the survey boundary relative to the parcel/cadastral line. Applied after gap-fill.",
+        "description": "Push (+) or pull (-) the survey boundary relative to the parcel/cadastral line. Applied after gap-fill.",
     },
     "polygon.simplify_mode": {
         "label": "Simplify mode",
@@ -186,6 +206,16 @@ _FIELD_META: dict[str, dict[str, Any]] = {
         "unit": "days",
         "description": "How long to keep downloaded building tiles before re-fetching from MML Maastotietokanta.",
     },
+    "cache.powerlines_ttl_days": {
+        "label": "Power lines cache TTL",
+        "unit": "days",
+        "description": "How long to keep downloaded high-voltage line geometry before re-fetching from MML Maastotietokanta.",
+    },
+    "cache.pylons_ttl_days": {
+        "label": "Pylons cache TTL",
+        "unit": "days",
+        "description": "How long to keep downloaded HV pylon towers before re-fetching. Pylons are used to correct overhead line heights.",
+    },
     "cache.parcels_ttl_days": {
         "label": "Parcels cache TTL",
         "unit": "days",
@@ -198,12 +228,21 @@ _FIELD_META: dict[str, dict[str, Any]] = {
     },
     "cache.offline": {
         "label": "Offline mode",
-        "description": "When enabled, only cached data is used — no network requests are made. Useful for areas already fully cached.",
+        "description": "When enabled, only cached data is used and no network requests are made. Useful for areas already fully cached.",
+    },
+    "cache.max_cache_size_mb": {
+        "label": "Cache size cap",
+        "unit": "MB",
+        "description": "Evict the least-recently-used tiles once the cache grows past this. 0 = unlimited.",
     },
     # ── Output ────────────────────────────────────────────────────────────────
     "output.output_dir": {
         "label": "Output directory",
         "description": "Where jobs are saved on disk. Relative paths are resolved from the working directory.",
+    },
+    "output.allow_local_fs": {
+        "label": "Allow local filesystem actions",
+        "description": "Lets the UI open a job folder in the file manager and export routes to a local directory. Safe on a single-user localhost box; turn off for any shared or hosted deployment so those endpoints return 403.",
     },
     # ── Parcels ───────────────────────────────────────────────────────────────
     "parcels.lpis_year": {
@@ -335,7 +374,7 @@ _FIELD_META: dict[str, dict[str, Any]] = {
     },
 }
 
-# Ordered sections — (section_id, label)
+# Ordered sections: (section_id, label)
 _SECTIONS_DEF: list[tuple[str, str]] = [
     ("flight", "Flight"),
     ("home_safety", "Safety"),
@@ -357,10 +396,15 @@ _SKIP_FIELDS: dict[str, set[str]] = {
     "zones": {"api_url"},
     "cache": {"tile_size_m", "cache_dir"},
     "output": {"color_palette"},
-    # Advanced mode params are per-job, configured via the Template Settings modal
+    # Advanced (variable-altitude) mode params are per-job, configured via the
+    # Template Settings modal. Keep the whole adv_* family here -- exposing part
+    # of it puts a handful of unexplained knobs in Flight that do nothing unless
+    # advanced mode is on, which is itself hidden.
     "flight": {
         "advanced_mode",
         "adv_min_height_m",
+        "adv_max_height_m",
+        "adv_min_dip_m",
         "adv_powerline_clearance_m",
         "adv_slope_f",
     },
@@ -403,12 +447,16 @@ def _extract_type_info(fschema: dict) -> dict:
     else:
         result["type"] = "string"
 
-    # Numeric constraints
+    # Numeric constraints. Exclusive bounds are kept *separate* from inclusive
+    # ones: they were previously collapsed onto min/max, so a gt=0 field advertised
+    # min="0", the browser accepted 0 happily, and the server then rejected it with
+    # a 422. The client sets the HTML min/max attribute from the inclusive pair only
+    # and checks the exclusive pair itself before sending.
     for src, dst in [
         ("minimum", "min"),
-        ("exclusiveMinimum", "min"),
+        ("exclusiveMinimum", "exclusive_min"),
         ("maximum", "max"),
-        ("exclusiveMaximum", "max"),
+        ("exclusiveMaximum", "exclusive_max"),
     ]:
         if src in schema:
             result[dst] = schema[src]
@@ -491,6 +539,8 @@ def _build_sections(config: Any) -> list[dict]:
                 "step",
                 "min",
                 "max",
+                "exclusive_min",
+                "exclusive_max",
             ):
                 if attr in meta:
                     type_info[attr] = meta[attr]
@@ -527,9 +577,26 @@ async def get_settings():
     return {"sections": _build_sections(_st.config)}
 
 
+def _field_errors(exc: Any) -> dict[str, str]:
+    """Map a Pydantic ValidationError onto {dotted.key: human message}.
+
+    The raw ``str(exc)`` is a multi-line dump ending in a pydantic.dev URL, which
+    the editor's one-line status bar truncated to uselessness. Keyed messages let
+    the client ring the offending input instead.
+    """
+    errors: dict[str, str] = {}
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err.get("loc", ()))
+        msg = err.get("msg", "Invalid value")
+        errors[loc or "_"] = msg
+    return errors
+
+
 @router.patch("/api/settings")
 async def update_settings(changes: dict):
     """Apply a flat {dotted.key: value} dict, validate via Pydantic, hot-reload, and persist."""
+    from pydantic import ValidationError
+
     from flightmanager.config import AppConfig
 
     raw = _st.config.model_dump(mode="python")
@@ -546,12 +613,30 @@ async def update_settings(changes: dict):
 
     try:
         new_config = AppConfig.model_validate(raw)
+    except ValidationError as exc:
+        errors = _field_errors(exc)
+        n = len(errors)
+        raise HTTPException(
+            422,
+            detail={
+                "message": f"{n} setting{'s' if n != 1 else ''} could not be saved.",
+                "errors": errors,
+            },
+        )
     except Exception as exc:
-        raise HTTPException(422, detail=str(exc))
+        raise HTTPException(422, detail={"message": str(exc), "errors": {}})
 
     _st.config = new_config
 
-    if _st.config_path:
+    # The in-memory config is already live at this point, so a failed write is not
+    # a failed save -- but it does mean the change is lost on restart, which the UI
+    # has to say rather than reporting a clean success.
+    persist_error: str | None = None
+    if not _st.config_path:
+        # No config file behind this app (an embedded/test host). Say so rather than
+        # letting the UI claim a durable save.
+        persist_error = "no config file is bound to this server"
+    else:
         from flightmanager.config import save_config
         import logging
 
@@ -559,5 +644,10 @@ async def update_settings(changes: dict):
             save_config(new_config, Path(_st.config_path))
         except Exception as exc:
             logging.getLogger(__name__).warning("Failed to write config.toml: %s", exc)
+            persist_error = str(exc)
 
-    return {"ok": True}
+    return {
+        "ok": True,
+        "persisted": persist_error is None,
+        "persist_error": persist_error,
+    }

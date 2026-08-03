@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -95,6 +96,21 @@ def _default_drones() -> list[DroneConfig]:
     return [DroneConfig(**entry) for entry in data["drone"]]
 
 
+# DJI WPML enums, quoted from the bundled spec (fixtures/20.template-kml.md and
+# fixtures/30.waylines-wpml.md). The two lists deliberately do NOT overlap the way
+# they look like they should: `autoLand` is finish-only, `landing` is RC-lost-only.
+FinishAction = Literal["goHome", "noAction", "autoLand", "gotoFirstWaypoint"]
+RcLostAction = Literal["goBack", "landing", "hover"]
+
+FINISH_ACTIONS: tuple[str, ...] = (
+    "goHome",
+    "noAction",
+    "autoLand",
+    "gotoFirstWaypoint",
+)
+RC_LOST_ACTIONS: tuple[str, ...] = ("goBack", "landing", "hover")
+
+
 class FlightConfig(BaseModel):
     target_gsd_cm: float = Field(
         gt=0, description="Target GSD in cm/px (authoritative)"
@@ -113,8 +129,14 @@ class FlightConfig(BaseModel):
     # Extra margin around the survey polygon bbox in the terrain-follow DSM (metres).
     # Covers the RTH path and takeoff/landing area outside the survey polygon.
     dsm_margin_m: int = Field(default=300, ge=0)
-    finish_action: str = Field(default="goHome")
-    rc_lost_action: str = Field(default="goBack")
+    # Written verbatim into <wpml:finishAction> / <wpml:executeRCLostAction>, so the
+    # value has to be one DJI actually accepts. These were plain `str`, which let the
+    # settings API store anything -- and the two option lists that fed it had drifted
+    # apart and off-spec (the Settings dropdown offered `autoLand` for RC-lost, which
+    # is a finishAction value, and `hover` for finish, which is an RC-lost value).
+    # See fixtures/20.template-kml.md and fixtures/30.waylines-wpml.md.
+    finish_action: FinishAction = Field(default="goHome")
+    rc_lost_action: RcLostAction = Field(default="goBack")
     # Advanced (obstacle-aware) waypoint mode
     advanced_mode: bool = Field(default=False)
     adv_min_height_m: float = Field(default=30.0, ge=0)
@@ -593,9 +615,12 @@ def apply_template_settings(cfg: AppConfig, ts: dict) -> None:  # noqa: C901
         cfg.flight.takeoff_security_height_m = float(ts["takeoff_security_height_m"])
     if ts.get("rth_height_m") is not None:
         cfg.flight.rth_height_m = float(ts["rth_height_m"])
-    if ts.get("rc_lost_action") is not None:
+    # `validate_assignment` is off, so the Literal annotations above do not police
+    # these writes -- an off-spec value from a stale job_params would go straight
+    # into the KMZ. Ignore anything the spec does not define and keep the default.
+    if ts.get("rc_lost_action") in RC_LOST_ACTIONS:
         cfg.flight.rc_lost_action = str(ts["rc_lost_action"])
-    if ts.get("finish_action") is not None:
+    if ts.get("finish_action") in FINISH_ACTIONS:
         cfg.flight.finish_action = str(ts["finish_action"])
     cfg.flight.advanced_mode = bool(ts.get("advanced_mode", False))
     if ts.get("adv_min_height_m") is not None:
@@ -755,34 +780,148 @@ _SAVE_SECTIONS = [
 ]
 
 
-def save_config(config: AppConfig, path: Path) -> None:
-    """Write editable settings back to *path* (config.toml) using tomli-w.
+def _plain(value: Any) -> Any:
+    """Reduce a default to the same plain shape `model_dump()` produces.
 
-    Reads the current file first so that un-managed keys (drone profiles, TOML
-    comments structure) are preserved in the raw dict, then overwrites only the
-    sections the Settings UI controls.  None values are removed from the dict
-    (TOML has no null type; omitting the key lets Pydantic use the field default
-    on next load, which is also None for Optional fields).
+    Needed so list-of-model defaults (`satellites.tracked`) compare equal to the
+    dumped value; otherwise every save appended the full default satellite list to
+    a file that had deliberately left it implicit.
     """
-    import tomli_w as _tomli_w
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="python")
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    return value
 
-    with open(path, "rb") as f:
-        raw = tomllib.load(f)
 
-    raw["default_drone"] = config.default_drone
+def _is_default(model_cls: type, key: str, value: Any) -> bool:
+    """True when *value* is exactly what the model would have used anyway."""
+    from pydantic_core import PydanticUndefined
+
+    field = model_cls.model_fields.get(key)
+    if field is None:
+        return False
+    if field.default_factory is not None:
+        default = field.default_factory()  # type: ignore[call-arg]
+    else:
+        default = field.default
+    if default is PydanticUndefined:
+        return False  # required field: always write it
+    return _plain(default) == _plain(value)
+
+
+def _set_if_changed(table: Any, key: str, value: Any) -> bool:
+    """Assign *value* only when it differs from what is already in the document.
+
+    This is what keeps a save from churning the whole file.  tomlkit items subclass
+    their Python primitives, so ``Integer(110) == 110.0`` is True -- meaning a model
+    float that round-trips from a TOML int leaves the line (and its inline comment,
+    and its spacing) completely untouched.  Assigning unconditionally would rewrite
+    ``max_height_agl_m = 110`` as ``110.0`` on every save.
+    """
+    try:
+        if key in table and table[key] == value:
+            return False
+    except (TypeError, ValueError):
+        pass  # incomparable types: fall through and overwrite
+    table[key] = value
+    return True
+
+
+def _update_section(
+    doc: Any, section_id: str, section_obj: BaseModel, skip: set
+) -> None:
+    """Apply one config section onto the parsed TOML document, in place."""
+    import tomlkit
+
+    section_cls = type(section_obj)
+    table = doc.get(section_id)
+
+    for key, value in section_obj.model_dump(mode="python").items():
+        if key in skip:
+            continue
+        if value is None:
+            if table is not None and key in table:
+                del table[key]
+            continue
+        if table is None or key not in table:
+            # Don't materialise a default the file never set. Writing out every
+            # model field turned a lean, commented config into an exhaustive dump
+            # and froze those values, so they'd stop tracking future default
+            # changes. A key absent from the file and still at its default stays
+            # absent; change it in the UI and it gets appended.
+            if _is_default(section_cls, key, value):
+                continue
+            if table is None:
+                # Created lazily: eagerly adding it left a bare `[properties]`
+                # header behind whenever the section had nothing to write.
+                doc.add(tomlkit.nl())  # keep a blank line between sections
+                doc[section_id] = tomlkit.table()
+                table = doc[section_id]
+        _set_if_changed(table, key, value)
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write via a sibling temp file + fsync + rename, so a failure can't truncate."""
+    import os
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def save_config(config: AppConfig, path: Path) -> None:
+    """Write editable settings back to *path* (config.toml), preserving comments.
+
+    Parses the existing file with **tomlkit** and edits it in place, so comments,
+    key order, spacing and un-managed keys (drone profiles, the RTK caster list)
+    all survive.  Only the sections the Settings UI controls are touched, and
+    within those only keys whose value actually changed -- see `_set_if_changed`.
+    None values are removed (TOML has no null type; omitting the key lets Pydantic
+    fall back to the field default on next load, which is also None for Optional
+    fields), which does take that key's own comment with it.
+
+    This replaced a tomllib -> dict -> tomli-w round trip that was **lossy**: it
+    re-emitted a fresh document, so a single Settings save stripped every comment
+    from a hand-annotated config.toml and materialised every implicit default as an
+    explicit key.  (The old docstring claimed "comments structure" was preserved.
+    It was not, and never had been.)  config.toml is gitignored, so that loss was
+    unrecoverable; the `<path>.bak` copy below is kept as a cheap backstop, and the
+    write itself is atomic so a failure mid-write cannot truncate the live file.
+    """
+    import shutil
+
+    import tomlkit
+
+    doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+
+    try:
+        shutil.copy2(path, path.with_suffix(path.suffix + ".bak"))
+    except OSError:
+        pass  # a missing backup must not block the save
+
+    if "default_drone" in doc or not _is_default(
+        AppConfig, "default_drone", config.default_drone
+    ):
+        _set_if_changed(doc, "default_drone", config.default_drone)
 
     for section_id in _SAVE_SECTIONS:
-        section_obj = getattr(config, section_id)
-        skip = _SAVE_SKIP.get(section_id, set())
-        if section_id not in raw:
-            raw[section_id] = {}
-        for key, value in section_obj.model_dump(mode="python").items():
-            if key in skip:
-                continue
-            if value is None:
-                raw[section_id].pop(key, None)
-            else:
-                raw[section_id][key] = value
+        _update_section(
+            doc,
+            section_id,
+            getattr(config, section_id),
+            _SAVE_SKIP.get(section_id, set()),
+        )
 
-    with open(path, "wb") as f:
-        _tomli_w.dump(raw, f)
+    _write_text_atomic(path, tomlkit.dumps(doc))
