@@ -36,6 +36,7 @@ from flightmanager.storage.job_store import (
     load_params,
     make_thumbnail_svg,
     move_job_dir,
+    name_taken_message,
     open_sort_order_slot,
     params_from_manifest,
     prune_empty_folder,
@@ -670,10 +671,9 @@ async def merge_jobs(req: MergeRequest):
         dest_parent.mkdir(parents=True, exist_ok=True)
 
     dest_dir = dest_parent / new_name
-    if dest_dir.exists():
-        raise HTTPException(
-            409, detail=f"A job named '{new_name}' already exists in that location"
-        )
+    taken = name_taken_message(dest_dir, new_name, "in that location")
+    if taken:
+        raise HTTPException(409, detail=taken)
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     # Position the merged job in the flight order (only meaningful when the
@@ -716,8 +716,9 @@ async def create_folder(body: dict):
         raise HTTPException(400, detail="Invalid folder name")
     output_dir = Path(_st.config.output.output_dir).resolve()
     folder_dir = resolve_folder_dir(output_dir, folder_name)
-    if folder_dir.exists():
-        raise HTTPException(409, detail=f"Folder '{folder_name}' already exists")
+    taken = name_taken_message(folder_dir, folder_name)
+    if taken:
+        raise HTTPException(409, detail=taken)
     ensure_folder_marker(folder_dir)
     return {"name": folder_name}
 
@@ -744,8 +745,9 @@ async def rename_folder(folder_name: str, body: dict):
     if new_name == folder_name:
         return {"name": new_name}
     dst_dir = resolve_folder_dir(output_dir, new_name)
-    if dst_dir.exists():
-        raise HTTPException(409, detail=f"Folder '{new_name}' already exists")
+    taken = name_taken_message(dst_dir, new_name)
+    if taken:
+        raise HTTPException(409, detail=taken)
     try:
         src_dir.rename(dst_dir)
     except OSError as exc:

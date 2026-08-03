@@ -231,6 +231,33 @@ def is_folder_dir(d: Path) -> bool:
         return False
 
 
+def occupant_kind(path: Path) -> str | None:
+    """What already occupies *path*: ``"folder"``, ``"job"``, ``"file"``, or None.
+
+    Jobs and group folders share one namespace (a group folder is just another
+    directory under ``output_dir``), so a name collision is often with the
+    *other* kind of thing. Callers use this to say which — a bare "already
+    exists" that names the wrong kind sends the user hunting for a job that
+    isn't there.
+    """
+    if not path.exists():
+        return None
+    if not path.is_dir():
+        return "file"
+    return "folder" if is_folder_dir(path) else "job"
+
+
+_OCCUPANT_LABEL = {"folder": "A folder", "job": "A job", "file": "A file"}
+
+
+def name_taken_message(path: Path, name: str, where: str = "here") -> str | None:
+    """Describe the collision at *path*, or None when the name is free."""
+    kind = occupant_kind(path)
+    if kind is None:
+        return None
+    return f"{_OCCUPANT_LABEL[kind]} named '{name}' already exists {where}"
+
+
 class UnsafePathError(ValueError):
     """A user-supplied job/folder path segment is unsafe (a traversal attempt).
 
@@ -265,10 +292,9 @@ def rename_job_dir(  # noqa: C901
     the rename mechanics live in one place.
     """
     new_dir = job_dir.parent / new_name
-    if new_dir.exists():
-        raise JobRenameError(
-            f"Job '{new_name}' already exists in this location", status=409
-        )
+    taken = name_taken_message(new_dir, new_name, "in this location")
+    if taken:
+        raise JobRenameError(taken, status=409)
 
     renames: list[tuple[Path, Path]] = []
     for f in job_dir.iterdir():
@@ -366,10 +392,9 @@ def move_job_dir(output_dir: Path, path: str, to_folder: str | None) -> dict:
     else:
         dest_parent = output_dir
     dest_dir = dest_parent / name
-    if dest_dir.exists():
-        raise JobStoreError(
-            f"A job named '{name}' already exists in the target location", status=409
-        )
+    taken = name_taken_message(dest_dir, name, "in the target location")
+    if taken:
+        raise JobStoreError(taken, status=409)
     src_dir.rename(dest_dir)
     if folder:
         prune_empty_folder(output_dir / folder)
