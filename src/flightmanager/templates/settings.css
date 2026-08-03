@@ -42,11 +42,19 @@
 .cfg-input:focus{border-color:#3b82f6;box-shadow:0 0 0 2px rgba(59,130,246,.15)}
 .cfg-input-bool{min-width:unset;max-width:unset;width:15px;height:15px;padding:0;border:none;accent-color:#3b82f6;cursor:pointer;flex-shrink:0}
 .cfg-input.cfg-modified{border-color:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.15)}
+/* Checkboxes have no border to tint, so their modified state is a dot on the label. */
+.cfg-field.cfg-field-modified .cfg-field-label::after{content:'';width:6px;height:6px;border-radius:50%;background:#f59e0b;display:inline-block;margin-left:2px}
+.cfg-input.cfg-invalid,.cfg-input.cfg-invalid.cfg-modified{border-color:#dc2626;box-shadow:0 0 0 2px rgba(220,38,38,.15)}
+.cfg-field-err{font-size:11px;font-weight:500;color:#dc2626;margin-top:5px;line-height:1.4;max-width:520px}
+.cfg-field-err:empty{display:none}
 .cfg-nullable-clear{background:none;border:1px solid #e2e8f0;border-radius:3px;color:#94a3b8;font-size:10px;padding:2px 7px;cursor:pointer;width:auto;flex-shrink:0;transition:border-color .12s,color .12s}
 .cfg-nullable-clear:hover{border-color:#cbd5e1;color:#475569}
 .cfg-no-results{padding:20px 0;font-size:12px;color:#94a3b8;font-style:italic}
 #cfg-footer{position:absolute;bottom:0;right:0;left:176px;background:rgba(241,245,249,.95);backdrop-filter:blur(4px);border-top:1px solid #e2e8f0;padding:9px 20px;display:flex;align-items:center;gap:8px;z-index:10}
-#cfg-status-msg{flex:1;font-size:11px;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Wraps to two lines rather than ellipsising on the first. The one-line nowrap
+   rule truncated every message it was given -- the save confirmation and, worse,
+   validation errors, which lost the field name and the reason. */
+#cfg-status-msg{flex:1;font-size:11px;font-weight:500;min-width:0;line-height:1.4;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 #cfg-status-msg.ok{color:#16a34a}
 #cfg-status-msg.err{color:#dc2626}
 #cfg-discard-btn{background:#e2e8f0;color:#374151;border:none;border-radius:4px;font-size:12px;font-weight:600;padding:6px 14px;cursor:pointer;width:auto;flex-shrink:0;transition:background .12s}

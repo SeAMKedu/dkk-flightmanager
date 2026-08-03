@@ -22,8 +22,9 @@ overlap_side_pct = 70
 # Extra margin around the survey polygon in the terrain-follow DSM (metres).
 # Covers the RTH path and takeoff/landing area outside the survey polygon.
 dsm_margin_m = 300
-finish_action = "goHome"      # goHome | hover | autoLand
-rc_lost_action = "goBack"
+# DJI WPML enums; the two lists do not overlap the way they look like they should.
+finish_action = "goHome"      # goHome | noAction | autoLand | gotoFirstWaypoint
+rc_lost_action = "goBack"     # goBack | landing | hover
 
 # Advanced (obstacle-aware) waypoint mode — configured per-job in the Template Settings modal.
 # Defaults below are used when no per-job override is set.

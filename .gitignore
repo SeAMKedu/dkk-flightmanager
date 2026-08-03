@@ -6,6 +6,7 @@ mavic3e-job-generator-plan.md
 
 # Secrets and local config
 config.toml
+config.toml.bak
 .env
 .env.*
 !.env.example

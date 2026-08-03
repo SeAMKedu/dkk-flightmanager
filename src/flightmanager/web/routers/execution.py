@@ -20,6 +20,7 @@ import flightmanager.web._server_state as _st
 from flightmanager.storage.job_store import (
     make_survey_outline,
     make_thumbnail_svg,
+    occupant_kind,
     safe_path_segment,
     save_params,
 )
@@ -141,6 +142,26 @@ async def start_export(req: ExportRequest):
 
     cfg = _prepare_config(req)
 
+    # Jobs and group folders share one namespace under output_dir, so a new job
+    # named after an existing folder would otherwise write its files *into* that
+    # folder rather than failing. Re-saving an existing job (occupant "job") is
+    # the normal overwrite-in-place path and must still be allowed.
+    output_root = Path(_st.config.output.output_dir).resolve()
+    target_dir = (
+        output_root / req.folder / req.job_name
+        if req.folder
+        else output_root / req.job_name
+    )
+    kind = occupant_kind(target_dir)
+    if kind in ("folder", "file"):
+        raise HTTPException(
+            409,
+            detail=(
+                f"A {kind} named '{req.job_name}' already exists here — "
+                "pick another job name"
+            ),
+        )
+
     custom_poly = None
     if req.custom_polygon:
         from shapely.geometry import shape
@@ -148,7 +169,7 @@ async def start_export(req: ExportRequest):
         custom_poly = shape(req.custom_polygon)
 
     print(f"[export] '{req.job_name}' starting")
-    output_dir = str(Path(_st.config.output.output_dir).resolve())
+    output_dir = str(output_root)
 
     def work(cb):
         from flightmanager.pipeline import export_job

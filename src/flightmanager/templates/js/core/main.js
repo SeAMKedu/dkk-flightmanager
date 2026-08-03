@@ -7,6 +7,7 @@ import { defaultJobName, updateFolderHint, updateGsd, setSub, setSimpManual,
          clearPolyEdit, onIdBlur, simpStep, setSimpAuto, scheduleAutoUpdate,
          getParams, showError, clearError, parseIds } from '../editor/form-controls.js';
 import { markDirty, confirmIfDirty, hideConfirmModal } from './dirty-tracking.js';
+import { applyGlobalConfig, applyFormDefaults } from './config-apply.js';
 import { setJpOpen, toggleJp, loadJobsList, _jobsCache } from '../jobs/jobs-panel.js';
 import { renderStatus } from '../panels/status-panel.js';
 import { openSettings, closeSettings, discardSettings, saveSettings, cfgSearch, openAbout, closeAbout } from '../panels/settings-panel.js';
@@ -37,7 +38,7 @@ import { closeDeleteModal, confirmDeleteAction, closeMoveModal,
          submitNewFolderMove } from '../panels/modal-utils.js';
 import { clearMeasurements } from '../map/measurement.js';
 import { initCesiumView, toggle3dView } from '../three-d/cesium-view.js';
-import { openTplModal, closeTplModal, tplTab, initTplModal, initTplDefaults } from '../panels/tpl-modal.js';
+import { openTplModal, closeTplModal, tplTab, initTplModal } from '../panels/tpl-modal.js';
 import { apiGet } from './api.js';
 import { checkStaleJobs } from '../panels/refresh-banner.js';
 
@@ -144,33 +145,12 @@ async function init() {
 
     var cfg = await apiGet('/api/config');
 
-    st.outputDir = cfg.output_dir || '';
-    updateFolderHint();
+    applyGlobalConfig(cfg);
+    applyFormDefaults(cfg);
 
-    if (cfg.default_drone) sel.value = cfg.default_drone;
-    if (cfg.subcategory) setSub(cfg.subcategory, true);
-    if (cfg.offset_m !== undefined) document.getElementById('offset').value = cfg.offset_m;
-    if (cfg.height_m) {
-      var h0 = Math.round(cfg.height_m);
-      document.getElementById('hgt').value = h0;
-      document.getElementById('warn-radius').value = 3 * h0;
-    }
-    if (cfg.simplify && cfg.simplify !== 'auto') {
-      setSimpManual(parseFloat(cfg.simplify) || 0, true);
-    }
-    document.getElementById('kochk').checked = cfg.keepout !== false;
-    if (cfg.vlos_range_m) st.takeoff.vlosRange = cfg.vlos_range_m;
-    if (cfg.overlap_front_pct) st._cfgOverlapFront = cfg.overlap_front_pct;
-    if (cfg.overlap_side_pct)  st._cfgOverlapSide  = cfg.overlap_side_pct;
-    if (cfg.auto_flight_speed_ms) {
-      st._cfgDefaultSpeedMs = cfg.auto_flight_speed_ms;
-    }
-    updateGsd();
+    // Once-only wiring, not re-run when Settings saves.
     if (cfg.mml_api_key) _initBaseLayers(cfg.mml_api_key);
     initCesiumView();
-    if (cfg.color_palette) initColorPalette(cfg.color_palette);
-    if (cfg.max_area_loss_pct != null) st._cfgMaxAreaLossPct = cfg.max_area_loss_pct;
-    initTplDefaults(cfg);
     console.log('[init] config loaded, outputDir=' + st.outputDir + ', drone=' + cfg.default_drone);
   } catch(e) {
     console.error('[init] failed:', e);

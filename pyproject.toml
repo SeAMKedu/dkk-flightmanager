@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dkk-flightmanager"
-version = "1.11.0"
+version = "1.11.1"
 description = "DJI terrain-following flight manager for Finnish agricultural field surveys"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,7 +19,10 @@ dependencies = [
     "fastapi>=0.111",
     "uvicorn[standard]>=0.29",
     "jinja2>=3.0",
-    "tomli-w>=1.0",
+    # Round-tripping TOML: config.save_config() edits config.toml in place and must
+    # keep the user's comments and formatting. tomllib+tomli-w cannot -- they parse
+    # to a plain dict and re-emit, discarding every comment in the file.
+    "tomlkit>=0.13",
     # >=1.28.1 fixes PYSEC-2026-3483. Held below 2.0: mcp 2.x swaps httpx for
     # httpx2 and drops pydantic-settings, which is a migration, not a patch.
     "mcp>=1.28.1,<2",

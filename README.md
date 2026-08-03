@@ -80,10 +80,19 @@ All geometry is kept in EPSG:3067 (Finnish national projection, metres) througho
 
 Every job runs through the same ordered stages in `pipeline.py:run_job()`:
 
-```
-Parcel / property fetch  →  Buildings fetch  →  Geometry processing
-  →  DEM tiles  →  DSM mosaic  →  Zone check  →  KMZ  →  Homes KML
-  →  Manifest
+```mermaid
+flowchart LR
+  subgraph preview["run_preview() - stages 1-5, no file output"]
+    direction LR
+    A["Parcel / property fetch"] --> B["Buildings fetch"]
+    B --> C["Geometry processing"]
+    C --> D["DEM tiles"]
+    D --> E["DSM mosaic"]
+  end
+  E --> F["Zone check"]
+  F --> G["KMZ"]
+  G --> H["Homes KML"]
+  H --> I["Manifest"]
 ```
 
 `run_preview()` runs only the first five stages (no file output) and returns a GeoJSON payload with a base64 DSM thumbnail. The browser calls preview on every parameter change; export (Save) runs the full pipeline.
@@ -229,6 +238,10 @@ flightmanager serve --port 8080 --no-open   # custom port, no auto-open
 
 The single-page Leaflet map interface is organised around four areas: the **Jobs panel** on the left, the **editor form** in the centre, the **map** on the right, and the **⚙ Settings** gear in the header.
 
+![Job editor](images/screenshot-jobeditor.jpg)
+
+*Job editor: parcel IDs and flight parameters on the left, live preview on the map with the lawnmower route strips, building keep-out circles and takeoff point, and the flight status panel below.*
+
 ### Jobs panel
 
 The panel lists all saved jobs grouped into folders. Use the header buttons to create a new job (**＋ New Job**), batch-import IDs (**↓ Batch**), or add a folder (**＋ Folder**). If a folder name already exists the dialog stays open and shows an inline error. A filter input sits below. Click any card to re-open a job — the form and map restore instantly and a fresh preview runs automatically. The three-dot card menu offers **Open**, **Clone**, **Rename**, **Move to Folder**, and **Delete**. Collapse the panel with the `◄` tab.
@@ -242,6 +255,10 @@ If any saved jobs were built by an older pipeline version or now have newer sour
 **Multi-select:** hover a card to reveal its checkbox. Select two or more to activate the toolbar: **Merge** (union polygons into a new job), **Export KML** (download selected jobs as a KML file), **PDF** (download a flight report: a one-page card for a single selected job, or a mission packet for several), **Google Maps** (open navigation waypoints in Google Maps), **Route rename** (prefix each selected job with `YYYYMMDD-NN-` in route order, skipping skeleton jobs — re-running on the same selection replaces the existing prefix), **Move**, or **Delete**.
 
 **Map view:** click **Map** on any folder header to see all its job polygons on the map. Dash pattern encodes status: solid = flight-ready, long dashes = needs review, short dashes = untouched, dotted = unknown. Hover a polygon to open a popup with the job name, status, area, and two quick actions: **⊘ Skip** (exclude the job from route ordering and counting) and **Delete**. Skipped jobs render at low opacity. Hover the popup to keep it open; mouse out to dismiss. Click a polygon to select it; double-click to open the job for editing. Ctrl+click to multi-select. Click **Map** again, open a job, or click **＋ New Job** to return to the editor.
+
+![Map view](images/screenshot-mapview.jpg)
+
+*Map view: every job in a folder on one map, colour-coded and with the status legend, the folder statistics panel, the launch-site route line, and the battery / flight-time timeline along the bottom.*
 
 **Launch sites:** consecutive jobs flown from the same parking spot are grouped into a single **launch site** rather than shown as one route dot per job. Jobs are walked in flight order and accumulated into a site as long as each takeoff stays within ~50 m of the site's running takeoff centroid; the first takeoff beyond that radius starts a new site (so a job near an earlier site but visited much later in the sequence becomes its own site). Each site renders as one amber dot at its takeoff centroid, labelled with the site's **first route index** so it lines up with the per-job route numbering (a thin amber outline marks multi-job sites), and the dots are joined in flight order by the amber dashed route line. Dots that would overlap on screen are nudged apart for legibility (their circles keep their true positions). When you zoom in to street level (zoom ≥ 17, the same level the route chevrons appear), each site **splits back into its individual per-job route-index circles** at the real takeoff spots and the route lines are hidden, so the close-up shows exactly where each job launches. Toggle the layer with **Launch sites on/off** in the legend.
 
@@ -406,7 +423,7 @@ When `flightmanager serve` is running, the MCP server is mounted at `/mcp/sse` i
 
 **Claude Code:**
 ```bash
-claude mcp add jobmaker --url http://localhost:8765/mcp/sse
+claude mcp add flightmanager --url http://localhost:8765/mcp/sse
 ```
 
 **Claude Desktop** — add to the config file for your platform:
@@ -420,7 +437,7 @@ claude mcp add jobmaker --url http://localhost:8765/mcp/sse
 ```json
 {
   "mcpServers": {
-    "jobmaker": {
+    "flightmanager": {
       "url": "http://localhost:8765/mcp/sse"
     }
   }
@@ -440,7 +457,7 @@ flightmanager mcp --config /path/to/config.toml
 
 **Claude Code:**
 ```bash
-claude mcp add jobmaker -- flightmanager mcp
+claude mcp add flightmanager -- flightmanager mcp
 ```
 
 **Claude Desktop** — use the config file path from the table above, with the platform-appropriate binary path:
@@ -449,7 +466,7 @@ macOS / Linux:
 ```json
 {
   "mcpServers": {
-    "jobmaker": {
+    "flightmanager": {
       "command": "/path/to/project/.venv/bin/flightmanager",
       "args": ["mcp"],
       "env": { "MML_API_KEY": "your-key-here" }
@@ -462,7 +479,7 @@ Windows:
 ```json
 {
   "mcpServers": {
-    "jobmaker": {
+    "flightmanager": {
       "command": "C:\\path\\to\\project\\.venv\\Scripts\\flightmanager.exe",
       "args": ["mcp"],
       "env": { "MML_API_KEY": "your-key-here" }
